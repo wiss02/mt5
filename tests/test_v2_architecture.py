@@ -49,7 +49,7 @@ class NexusV2ArchitectureTests(unittest.TestCase):
             self.assertTrue(bear_fb["is_fallback"])
             self.assertIn("Gemini", bear_fb["model"])
             self.assertNotIn("Claude", bear_fb["model"])
-            self.assertTrue(coach_fb["is_fallback"])
+            self.assertNotIn("Claude", coach_fb["model"])
             self.assertIn("Gemini", coach_fb["model"])
 
             # Al restaurar cuota, vuelve a Claude Opus 5.5 automáticamente

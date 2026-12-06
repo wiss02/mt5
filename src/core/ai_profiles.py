@@ -29,7 +29,7 @@ PROFILES: Dict[str, Dict[str, Any]] = {
             "bear_critic": {"primary": "Claude Opus 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Claude Sonnet 5.5 (High)", "Gemini 4 Carbon (Medium) [Modo Abogado del Diablo]", "Gemini 4 Neon (High) [Modo Abogado del Diablo]", "Gemini 4 Hydrogen (High) [Modo Abogado del Diablo]"]},
             "risk_sentinel": {"primary": "Gemini 4 Hydrogen", "effort": "High", "provider": "google", "fallback": ["Gemini 4 Hydrogen (Medium)", "Gemini 4 Neon (Medium)"]},
             "supreme_director": {"primary": "Gemini 4 Carbon", "effort": "High", "provider": "google", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Neon (High)", "Gemini 4 Hydrogen (High)"]},
-            "quant_coach": {"primary": "Claude Sonnet 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Neon (High)", "Gemini 4 Hydrogen (High)"]},
+            "quant_coach": {"primary": "Gemini 4 Neon", "effort": "High", "provider": "google", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Hydrogen (High)"]},
         },
     },
     "institucional": {
@@ -45,7 +45,7 @@ PROFILES: Dict[str, Dict[str, Any]] = {
             "bear_critic": {"primary": "Claude Sonnet 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Gemini 4 Neon (High) [Modo Abogado del Diablo]", "Gemini 4 Hydrogen (High) [Modo Abogado del Diablo]"]},
             "risk_sentinel": {"primary": "Gemini 4 Hydrogen", "effort": "Medium", "provider": "google", "fallback": ["Gemini 4 Hydrogen (Low)"]},
             "supreme_director": {"primary": "Gemini 4 Neon", "effort": "High", "provider": "google", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Hydrogen (High)"]},
-            "quant_coach": {"primary": "Claude Sonnet 5.5", "effort": "Medium", "provider": "anthropic", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Hydrogen (Medium)"]},
+            "quant_coach": {"primary": "Gemini 4 Neon", "effort": "Medium", "provider": "google", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Hydrogen (Medium)"]},
         },
     },
     "ahorro": {

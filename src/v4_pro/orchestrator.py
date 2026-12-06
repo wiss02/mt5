@@ -240,6 +240,7 @@ class GoldV4ProOrchestrator:
                 liq=liq,
                 account=acct,
                 open_positions=all_pos,
+                df_m1=df_m1,
                 forced_action=forced_action,
                 risk_pct=risk_pct if risk_pct is not None else self.risk_pct,
                 hwm_drawdown_pct=round(hwm_dd, 2),

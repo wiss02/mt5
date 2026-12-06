@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.macro_sniper.engine import GoldMacroSniperEngine, handle_sniper_chat, load_sniper_chat
+from src.macro_sniper.engine import GoldMacroSniperEngine, _json_clean, handle_sniper_chat, load_sniper_chat
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SHARED_HFT_STATIC = ROOT / "src" / "hft" / "static"
@@ -49,7 +49,7 @@ class MacroSniperHandler(BaseHTTPRequestHandler):
         return
 
     def send_json(self, payload: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
-        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        raw = json.dumps(_json_clean(payload), ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))

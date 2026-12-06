@@ -44,6 +44,7 @@ def simulate_v4_plus(df_m1_all, spread: float = 0.22, start_idx: int = 960, init
     hwm = initial_balance
     layers: List[Dict[str, Any]] = []
     closed_trades: List[Dict[str, Any]] = []
+    last_exit_ctx = None
     cooldown_until = -1
 
     for i in range(start_idx, len(df_m1_all)):
@@ -70,6 +71,7 @@ def simulate_v4_plus(df_m1_all, spread: float = 0.22, start_idx: int = 960, init
                 pnl = round(pos["risk_usd"] * r_mult, 2)
                 balance = round(balance + pnl, 2)
                 closed_trades.append({**pos, "r": round(r_mult, 2), "pnl": pnl})
+                last_exit_ctx = {"action": side, "exit_price": cur_sl, "exit_time": cur_time}
                 layers.remove(pos)
                 cooldown_until = i + 1
                 continue
@@ -78,6 +80,7 @@ def simulate_v4_plus(df_m1_all, spread: float = 0.22, start_idx: int = 960, init
                 pnl = round(pos["risk_usd"] * r_mult, 2)
                 balance = round(balance + pnl, 2)
                 closed_trades.append({**pos, "r": round(r_mult, 2), "pnl": pnl})
+                last_exit_ctx = {"action": side, "exit_price": tp, "exit_time": cur_time}
                 layers.remove(pos)
                 cooldown_until = i + 1
                 continue
@@ -148,6 +151,11 @@ def simulate_v4_plus(df_m1_all, spread: float = 0.22, start_idx: int = 960, init
         acct = {"login": 83132842, "mode": "DEMO", "currency": "USD", "balance": balance, "equity": balance, "free_margin": balance, "leverage": 2000}
         hwm_dd = ((hwm - balance) / hwm * 100.0) if hwm > 0 else 0.0
         layer_idx = len(layers)
+        exit_arg = (
+            {"action": last_exit_ctx["action"], "exit_price": last_exit_ctx["exit_price"], "age_sec": float(cur_time - last_exit_ctx["exit_time"])}
+            if last_exit_ctx is not None
+            else None
+        )
 
         dec = arch.evaluate_v4_opportunity(
             "XAUUSD",
@@ -156,8 +164,10 @@ def simulate_v4_plus(df_m1_all, spread: float = 0.22, start_idx: int = 960, init
             liq,
             acct,
             [],
+            df_m1=df_m1,
             hwm_drawdown_pct=hwm_dd,
             layer_index=layer_idx,
+            last_exit_context=exit_arg,
         )
         if not dec.get("approved"):
             continue

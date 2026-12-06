@@ -34,7 +34,11 @@ class TradeJournal:
         self.db_path = Path(db_path)
         self.lessons_path = Path(lessons_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        try:
+            self._init_schema()
+        except duckdb.IOException:
+            if not self.db_path.exists():
+                raise
 
     def _connect(self):
         return duckdb.connect(str(self.db_path))

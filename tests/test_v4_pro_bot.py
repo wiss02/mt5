@@ -22,6 +22,10 @@ from src.v4_pro.smart_v4_engine import (
     V4MicroTick,
     V4PlusConfig,
     check_round_number_walls,
+    first_passage_tp_probability,
+    fractional_kelly_risk_pct,
+    hurst_and_ou_speed,
+    kalman_kinematic_filter,
 )
 
 
@@ -128,6 +132,37 @@ class TestV4PlusInstitutionalPro(unittest.TestCase):
             can_l2_yes, l_idx, _ = orch._compute_pyramid_eligibility(pos_locked, {"bid": 3751.5, "ask": 3751.8})
             self.assertTrue(can_l2_yes)
             self.assertEqual(l_idx, 1)
+
+    def test_stochastic_math_kalman_hurst_kolmogorov_and_kelly(self):
+        import numpy as np
+
+        # 1. Filtro de Kalman 2D detecta velocidad positiva en tendencia alcista
+        trend_px = np.linspace(3750.0, 3768.0, 35)
+        kf = kalman_kinematic_filter(trend_px, obs_noise_std=0.30)
+        self.assertGreater(kf["kalman_vel"], 0.40)
+        self.assertGreater(kf["kalman_vel_z"], 1.5)
+
+        # 2. Exponente de Hurst distingue tendencia persistente (H > 0.55) vs serrucho alternante (H < 0.45)
+        h_trend = hurst_and_ou_speed(trend_px, eq_mean=3759.0)
+        osc_px = np.array([3750.0 + (1.8 if i % 2 == 0 else -1.8) for i in range(40)], dtype=float)
+        h_osc = hurst_and_ou_speed(osc_px, eq_mean=3750.0)
+        self.assertGreater(h_trend["hurst"], 0.55)
+        self.assertLess(h_osc["hurst"], 0.45)
+
+        # 3. Probabilidad exacta de Primera Pasada de Kolmogorov para barreras 1:2 (SL=5, TP=10)
+        p_zero = first_passage_tp_probability(drift_per_min=0.0, sigma_per_min=1.5, sl_dist=5.0, tp_dist=10.0)
+        p_pos = first_passage_tp_probability(drift_per_min=0.35, sigma_per_min=1.2, sl_dist=5.0, tp_dist=10.0)
+        p_neg = first_passage_tp_probability(drift_per_min=-0.35, sigma_per_min=1.2, sl_dist=5.0, tp_dist=10.0)
+        self.assertAlmostEqual(p_zero, 1.0 / 3.0, places=2)
+        self.assertGreater(p_pos, 0.65)
+        self.assertLess(p_neg, 0.15)
+
+        # 4. Kelly Fraccional jamás supera 2.0% incluso con p=90%
+        alloc_high, kelly_raw = fractional_kelly_risk_pct(win_prob=0.90, net_reward_r=2.0, max_risk_pct=2.0)
+        alloc_bad, _ = fractional_kelly_risk_pct(win_prob=0.25, net_reward_r=2.0, max_risk_pct=2.0)
+        self.assertEqual(alloc_high, 2.0)
+        self.assertGreater(kelly_raw, 70.0)
+        self.assertEqual(alloc_bad, 0.0)
 
 
 if __name__ == "__main__":

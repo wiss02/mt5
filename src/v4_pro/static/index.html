@@ -23,8 +23,8 @@
     <div class="d-flex align-items-center gap-3">
       <span class="badge bg-warning text-dark fs-5 p-2"><i class="bi bi-cpu-fill"></i></span>
       <div>
-        <div class="fw-bold fs-5 lh-1">Nexus Gold v4+ Institutional Pro <span class="badge bg-info text-dark ms-1">MEJORADO &amp; BLINDADO · PUERTO 8040</span></div>
-        <small class="text-secondary">Flujo Bid/Ask + Aceleración + Muros $10/$50 + Contexto M5/6h + Pirámide Riesgo Cero (&le; 2.0% USD/USC)</small>
+        <div class="fw-bold fs-5 lh-1">Nexus Gold v4+ Quantum Math Pro <span class="badge bg-info text-dark ms-1">KALMAN + HURST + KOLMOGOROV · 8040</span></div>
+        <small class="text-secondary">Probabilidad Primera Pasada + Filtro Kalman 2D + Exponente Hurst + Kelly &le; 2.0% (USD/USC)</small>
       </div>
     </div>
     <div class="d-flex align-items-center gap-2 flex-wrap">
@@ -55,10 +55,10 @@
 
     <div class="row row-cols-2 row-cols-md-3 row-cols-xl-6 g-2 mb-3">
       <div class="col"><div class="card-box"><div class="lbl">Balance / Cuenta</div><div id="k-bal" class="val">—</div><div id="k-acct" class="sub">Esperando MT5</div></div></div>
-      <div class="col"><div class="card-box"><div class="lbl">Flujo Agresor Bid/Ask</div><div id="k-agg" class="val">—</div><div id="k-acc" class="sub">Aceleración: —</div></div></div>
+      <div class="col"><div class="card-box"><div class="lbl">Prob. Kolmogorov / E[R]</div><div id="k-prob" class="val text-info">—</div><div id="k-expr" class="sub">Esperanza: —</div></div></div>
+      <div class="col"><div class="card-box"><div class="lbl">Hurst H(t) &amp; Kalman</div><div id="k-hurst" class="val">—</div><div id="k-kvel" class="sub">Vel. Kalman: —</div></div></div>
       <div class="col"><div class="card-box"><div class="lbl">Próximo Muro $10/$50</div><div id="k-wall" class="val text-warning">—</div><div id="k-wdist" class="sub">Distancia: —</div></div></div>
-      <div class="col"><div class="card-box"><div class="lbl">Contexto M5 / Rango 6h</div><div id="k-m5" class="val">—</div><div id="k-rng" class="sub">Ubicación 6h: —</div></div></div>
-      <div class="col"><div class="card-box"><div class="lbl">Pirámide Riesgo Cero</div><div id="k-pyr" class="val fs-6 text-info">Capa 1 Lista</div><div id="k-slip" class="sub">Slippage medio: $0.00</div></div></div>
+      <div class="col"><div class="card-box"><div class="lbl">Kelly &amp; Pirámide</div><div id="k-pyr" class="val fs-6 text-info">Kelly &le; 2.0%</div><div id="k-slip" class="sub">Slippage medio: $0.00</div></div></div>
       <div class="col"><div class="card-box"><div class="lbl">Plan SL / TP Seguro</div><div id="k-verdict" class="val">—</div><div id="k-sltp" class="sub">SL/TP: —</div></div></div>
     </div>
 
@@ -128,15 +128,17 @@
         const mc = st.microstructure || {};
         const wi = dec.wall_info || {};
 
+        const mt = dec.math_telemetry || {};
         $("brain-text").textContent = dec.plain_es || of.reason_es || "Analizando mercado…";
-        $("k-agg").textContent = of.aggressor_ratio ? `${Math.round(of.aggressor_ratio * 100)}% (${of.direction === 1 ? "COMPRA" : of.direction === -1 ? "VENTA" : "NEUTRO"})` : "En calma";
-        $("k-acc").textContent = `Aceleración: ${of.accel_ratio || 0}x · Spread $${of.spread_usd ?? "—"}`;
+        $("k-prob").textContent = mt.win_probability_pct !== undefined ? `${mt.win_probability_pct}%` : "Calculando…";
+        $("k-expr").textContent = mt.expected_value_r !== undefined ? `Esperanza: ${mt.expected_value_r >= 0 ? "+" : ""}${mt.expected_value_r}R` : `Agresor: ${Math.round((of.aggressor_ratio || 0) * 100)}%`;
+        const hVal = mt.hurst !== undefined ? mt.hurst : 0.5;
+        $("k-hurst").textContent = `H = ${hVal.toFixed(2)} (${hVal >= 0.53 ? "Tendencia" : hVal <= 0.47 ? "Reversión" : "Neutro"})`;
+        $("k-kvel").textContent = `Kalman: ${mt.kalman_vel !== undefined ? (mt.kalman_vel >= 0 ? "+" : "") + mt.kalman_vel.toFixed(2) : "0.00"} $/min`;
         $("k-wall").textContent = wi.next_wall_usd ? `$${wi.next_wall_usd}` : "—";
         $("k-wdist").textContent = wi.distance_to_wall_usd !== undefined ? `A $${wi.distance_to_wall_usd} (${wi.is_major_50_wall ? "Muro $50" : "Muro $10"})` : "Distancia: —";
-        $("k-m5").textContent = mc.m5_trend ? `${mc.m5_trend} (ADX ${mc.eff_adx || 0})` : "—";
-        $("k-rng").textContent = mc.range_pos_pct !== undefined ? `Rango 6h: ${mc.range_pos_pct}%` : "Ubicación 6h: —";
-        $("k-pyr").textContent = dec.pyramid_note ? dec.pyramid_note.slice(0, 32) : "Capa 1 Lista";
-        $("k-slip").textContent = `Slippage medio: $${st.telemetry?.avg_slippage_usd ?? 0}`;
+        $("k-pyr").textContent = mt.allocated_risk_pct ? `Kelly Asigna: ${mt.allocated_risk_pct}%` : "Kelly <= 2.0%";
+        $("k-slip").textContent = `Slippage: $${st.telemetry?.avg_slippage_usd ?? 0} · 6h: ${mc.range_pos_pct ?? "—"}%`;
         $("k-verdict").textContent = dec.verdict || "HOLD";
         $("k-sltp").textContent = dec.optimal_sl ? `SL ${dec.optimal_sl} · TP ${dec.optimal_tp}` : "Esperando entrada limpia";
 
