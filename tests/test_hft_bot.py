@@ -778,6 +778,64 @@ class HFTBotTests(unittest.TestCase):
         self.assertFalse(comm_asia["approved"])
         self.assertTrue(comm_lon["approved"])
 
+    def test_v1_vs_v2_selector_space_to_mean_and_post_exit_reload(self):
+        arch = HFTEntryArchitect(risk_pct=2.0, strategy_version="v1")
+        now = datetime.now(timezone.utc)
+        tick = {
+            "symbol": "XAUUSD",
+            "bid": 3785.40,
+            "ask": 3785.60,
+            "spread_pips": 2.0,
+            "digits": 2,
+            "point": 0.01,
+            "pip_size": 0.10,
+            "time": now,
+            "time_utc": now,
+            "trade_tick_size": 0.01,
+            "trade_tick_value": 1.0,
+            "trade_tick_value_loss": 1.0,
+            "volume_min": 0.01,
+            "volume_max": 100.0,
+            "volume_step": 0.01,
+        }
+        acct = {"mode": "DEMO", "login": 83132842, "currency": "USD", "balance": 5800.0, "equity": 5800.0, "free_margin": 5800.0, "leverage": 2000}
+        flow = {"tick_delta_pct": -22.0, "velocity_ratio": 1.35, "ticks_per_sec": 4.0, "absorption_state": "BEARISH_ABSORPTION", "current_spread_pips": 2.0, "sustained_bear_pulses": 2, "sustained_delta_pct": -20.0}
+        # Caso 1: SELL contra tendencia M5 alcista donde EMA21 M5 está pegada justo debajo (3781.0 = ~0.9R < 1.85R)
+        liq_tight_mean = {
+            "success": True, "symbol": "XAUUSD", "digits": 2, "point": 0.01, "pip_size": 0.10,
+            "macro_bias": "BULLISH", "h4_bias": "BEARISH", "m5_trend": "BULLISH",
+            "adx_m5": 24.0, "eff_adx": 24.0, "atr_m1": 2.2, "atr_m5": 5.5,
+            "swing_low_m1": 3781.0, "swing_low_m5": 3776.0, "swing_high_m1": 3789.8, "swing_high_m5": 3790.0,
+            "ema9_m1": 3786.0, "ema21_m1": 3785.0, "ema21_m5": 3781.2, "vwap_m1": 3781.5,
+            "m1_last_close": 3785.4, "m1_closed_bear": True, "range_pos_pct": 74.0,
+            "micro_sweep": "BEARISH_SWEEP", "micro_fvgs": [],
+            "upper_magnets": [], "lower_magnets": [(3770.0, "PDL")],
+            "price_a": 3790.0, "price_b": 3770.0, "magnet_label": "PDL",
+        }
+        # v1 (Base intacta) lo deja pasar; v2 lo frena por Space-to-Mean < 1.85R
+        res_v1 = arch.design_entry("XAUUSD", tick, flow, liq_tight_mean, acct, strategy_version="v1")
+        res_v2_blocked = arch.design_entry("XAUUSD", tick, flow, liq_tight_mean, acct, strategy_version="v2")
+        self.assertTrue(res_v1["success"])
+        self.assertFalse(res_v2_blocked["success"])
+        self.assertIn("Space-to-Mean", res_v2_blocked["error"])
+
+        # Si el precio sí está sobre-estirado con espacio >= 1.85R hasta EMA21 M5 (ej. 3772.0), v2 APRUEBA el SELL
+        liq_stretched = dict(liq_tight_mean, ema21_m5=3772.0, vwap_m1=3771.5)
+        res_v2_ok = arch.design_entry("XAUUSD", tick, flow, liq_stretched, acct, strategy_version="v2")
+        self.assertTrue(res_v2_ok["success"], res_v2_ok.get("error"))
+
+        # Caso 2: Recarga Post-Cierre — tras cobrar un SELL en 3752.30, intentar otro SELL en 3751.60 debajo de EMA9 M1 (3755.0)
+        tick_floor = dict(tick, bid=3751.60, ask=3751.80)
+        liq_floor = dict(
+            liq_stretched,
+            m5_trend="BEARISH", ema9_m1=3755.0, ema21_m1=3756.5, ema21_m5=3759.0, vwap_m1=3758.5,
+            m1_last_close=3751.60, swing_high_m1=3756.5, swing_high_m5=3758.0, range_pos_pct=42.0,
+        )
+        last_exit = {"action": "SELL", "exit_price": 3752.30, "age_sec": 15.0, "outcome": "WIN"}
+        res_v2_reload_blk = arch.design_entry("XAUUSD", tick_floor, flow, liq_floor, acct, strategy_version="v2", last_exit_context=last_exit)
+        self.assertFalse(res_v2_reload_blk["success"])
+        self.assertIn("Recarga Post-Cierre", res_v2_reload_blk["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

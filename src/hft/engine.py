@@ -107,6 +107,7 @@ class NexusHFTEngine:
         state_file: Path = HFT_STATE_FILE,
         gold_only: bool = True,
         journal_db_path: Optional[Path] = None,
+        strategy_version: str = "v1",
     ):
         self._lock = threading.RLock()
         self.connector = connector or MT5Connector(active_mode="DEMO")
@@ -119,12 +120,13 @@ class NexusHFTEngine:
             self.symbols = raw_syms
         self.risk_pct = min(2.0, max(0.25, float(risk_pct)))
         self.auto_trade = bool(auto_trade)
+        self.strategy_version: str = "v2" if str(strategy_version).lower() == "v2" else "v1"
         self.state_file = Path(state_file)
 
         self.risk_calculator = RiskCalculator(risk_pct=self.risk_pct, min_rr_ratio=2.0)
         self.flow_analyzer = TickOrderFlowAnalyzer()
         self.liquidity_mapper = MicroLiquidityMapper()
-        self.entry_architect = HFTEntryArchitect(risk_pct=self.risk_pct)
+        self.entry_architect = HFTEntryArchitect(risk_pct=self.risk_pct, strategy_version=self.strategy_version)
         self.committee = HFTCommittee(risk_pct=self.risk_pct, min_approve_score=80)
         self.trade_manager = HFTTradeManager()
         self.trade_journal = (
@@ -142,6 +144,7 @@ class NexusHFTEngine:
         self.recent_events: List[Dict[str, Any]] = []
         self.guardian_actions: List[Dict[str, Any]] = []
         self._entry_cooldowns: Dict[Tuple[int, str, str], float] = {}
+        self._last_exit_by_login: Dict[int, Dict[str, Any]] = {}
 
         self.fast_cycles: int = 0
         self.scan_cycles: int = 0
@@ -171,6 +174,17 @@ class NexusHFTEngine:
             self.entry_architect.risk_pct = self.risk_pct
             self.committee.risk_pct = self.risk_pct
             return self.risk_pct
+
+    def set_strategy_version(self, version: str) -> Dict[str, Any]:
+        with self._lock:
+            self.strategy_version = "v2" if str(version).lower() == "v2" else "v1"
+            self.entry_architect.strategy_version = self.strategy_version
+            self._push_event(
+                "SYSTEM",
+                f"Motor de entrada HFT cambiado a {'v2 (Oro Optimizado: H4 + Space-to-Mean + Recarga)' if self.strategy_version == 'v2' else 'v1 (Original Base)'}.",
+            )
+            self._persist_state_locked()
+            return {"strategy_version": self.strategy_version}
 
     def set_auto_trade(self, enabled: bool, risk_pct: Optional[float] = None) -> Dict[str, Any]:
         with self._lock:
@@ -428,6 +442,16 @@ class NexusHFTEngine:
                 account_login=login,
             )
 
+            raw_exit_ctx = self._last_exit_by_login.get(login)
+            last_exit_ctx = None
+            if isinstance(raw_exit_ctx, dict) and raw_exit_ctx.get("mono"):
+                last_exit_ctx = {
+                    "action": raw_exit_ctx.get("action"),
+                    "exit_price": raw_exit_ctx.get("exit_price"),
+                    "age_sec": round(max(0.0, time.monotonic() - float(raw_exit_ctx["mono"])), 1),
+                    "outcome": raw_exit_ctx.get("outcome"),
+                }
+
             entry_plan = self.entry_architect.design_entry(
                 symbol=broker_sym,
                 tick=tick,
@@ -436,6 +460,8 @@ class NexusHFTEngine:
                 account_summary=acct,
                 action=action,
                 risk_pct=risk_pct if risk_pct is not None else self.risk_pct,
+                strategy_version=self.strategy_version,
+                last_exit_context=last_exit_ctx,
             )
 
             committee_res = self.committee.evaluate(
@@ -879,6 +905,7 @@ class NexusHFTEngine:
             "connected": bool(self.connector.is_connected and acct),
             "mode": acct.get("mode", self.connector.active_mode),
             "gold_only": self.gold_only,
+            "strategy_version": self.strategy_version,
             "auto_trade": self.auto_trade,
             "risk_pct": self.risk_pct,
             "focus_symbol": self.focus_symbol,
@@ -960,6 +987,14 @@ class NexusHFTEngine:
                     newly_closed = self._refresh_journal_cache_locked(acct, sync_history=True)
                     learning_summary = dict(self._cached_learning_summary)
                 if newly_closed:
+                    login_closed = int(acct.get("login") or 0)
+                    last_tr = newly_closed[-1]
+                    self._last_exit_by_login[login_closed] = {
+                        "action": str(last_tr.get("action") or "").upper(),
+                        "exit_price": float(last_tr.get("close_price") or last_tr.get("exit_price") or last_tr.get("entry_price") or 0.0),
+                        "mono": time.monotonic(),
+                        "outcome": str(last_tr.get("outcome") or "CLOSED"),
+                    }
                     bridge = get_agy_bridge()
                     if load_bridge_status().get("enabled") and bridge.is_available():
                         for tr in newly_closed:
@@ -987,6 +1022,9 @@ class NexusHFTEngine:
                         prev_mode = str(prev["mode"]).upper()
                     if prev.get("risk_pct") is not None:
                         self.set_risk_pct(float(prev["risk_pct"]))
+                    if prev.get("strategy_version") in ("v1", "v2"):
+                        self.strategy_version = str(prev["strategy_version"])
+                        self.entry_architect.strategy_version = self.strategy_version
         except Exception:
             pass
         t_path = TERMINAL_CONFIGS.get(prev_mode, {}).get("path")

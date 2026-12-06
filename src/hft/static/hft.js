@@ -262,6 +262,9 @@
       : `<div class="text-secondary">Sala de Mando lista.</div>`;
 
     renderSelectedAsset(state);
+    if ($("strategy-select") && state.strategy_version && document.activeElement !== $("strategy-select")) {
+      $("strategy-select").value = state.strategy_version;
+    }
     renderChart(state.chart);
   }
 
@@ -299,6 +302,16 @@
       refresh();
     } catch (e) { showNotice(e.message, "danger"); }
   });
+
+  if ($("strategy-select")) {
+    $("strategy-select").addEventListener("change", async () => {
+      try {
+        const res = await postJson("/api/hft/strategy", { version: $("strategy-select").value });
+        showNotice(res.message, "info");
+        refresh();
+      } catch (e) { showNotice(e.message, "danger"); }
+    });
+  }
 
   $("risk-select").addEventListener("change", async () => {
     try {

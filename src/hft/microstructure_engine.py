@@ -347,9 +347,10 @@ class MicroLiquidityMapper:
     barridos de liquidez y el vector exacto Precio A -> Precio B.
     """
 
-    def __init__(self, m15_ttl_sec: float = 10.0, h1_ttl_sec: float = 30.0):
+    def __init__(self, m15_ttl_sec: float = 10.0, h1_ttl_sec: float = 30.0, h4_ttl_sec: float = 120.0):
         self.m15_ttl_sec = m15_ttl_sec
         self.h1_ttl_sec = h1_ttl_sec
+        self.h4_ttl_sec = h4_ttl_sec
         self._frame_cache: Dict[Tuple[int, str, str], Tuple[float, pd.DataFrame]] = {}
 
     def _get_cached_ohlcv(
@@ -457,6 +458,9 @@ class MicroLiquidityMapper:
         df_h1 = frames.get("h1") if frames.get("h1") is not None else self._get_cached_ohlcv(
             connector, symbol, "H1", 60, self.h1_ttl_sec, account_login=account_login
         )
+        df_h4 = frames.get("h4") if frames.get("h4") is not None else self._get_cached_ohlcv(
+            connector, symbol, "H4", 60, self.h4_ttl_sec, account_login=account_login
+        )
 
         if df_m1 is None or len(df_m1) < 35 or df_m5 is None or len(df_m5) < 25:
             return {"success": False, "symbol": symbol, "error": f"Velas M1/M5 insuficientes para {symbol}."}
@@ -548,6 +552,22 @@ class MicroLiquidityMapper:
                 macro_bias = "BEARISH"
             pdh = float(df_h1["high"].astype(float).iloc[-28:-2].max())
             pdl = float(df_h1["low"].astype(float).iloc[-28:-2].min())
+
+        # Sesgo estructural mayor H4 (clave cuando H4 es bajista y M15 rebota, o viceversa)
+        h4_bias = macro_bias
+        h4_swing_high = pdh
+        h4_swing_low = pdl
+        if df_h4 is not None and len(df_h4) >= 25:
+            c_h4 = df_h4["close"].astype(float)
+            ema50_h4 = float(ta.trend.ema_indicator(c_h4, window=50).iloc[-1]) if len(c_h4) >= 50 else float(ta.trend.ema_indicator(c_h4, window=21).iloc[-1])
+            if float(c_h4.iloc[-1]) > ema50_h4:
+                h4_bias = "BULLISH"
+            elif float(c_h4.iloc[-1]) < ema50_h4:
+                h4_bias = "BEARISH"
+            else:
+                h4_bias = "NEUTRAL"
+            h4_swing_high = float(df_h4["high"].astype(float).iloc[-18:].max())
+            h4_swing_low = float(df_h4["low"].astype(float).iloc[-18:].min())
 
         micro_poc = self._volume_poc(df_m1, bins_count=21, lookback=60) or vwap_m1
         fvgs_m1 = self._detect_fvgs(df_m1, digits, "M1")
@@ -738,6 +758,9 @@ class MicroLiquidityMapper:
             "m5_fan_bear": m5_fan_bear,
             "m5_trend": m5_trend,
             "macro_bias": macro_bias,
+            "h4_bias": h4_bias,
+            "h4_swing_high": round(h4_swing_high, digits),
+            "h4_swing_low": round(h4_swing_low, digits),
             "atr_m1": round(atr_m1, digits),
             "atr_m5": round(atr_m5, digits),
             "atr_m15": round(atr_m15, digits),
@@ -776,8 +799,9 @@ class HFTEntryArchitect:
       Anti-Piso/Anti-Techo, Oro sin veto por noticias, Cobro Directo 1:2.05 o Runner en ADX >= 28.
     """
 
-    def __init__(self, risk_pct: float = 2.0):
+    def __init__(self, risk_pct: float = 2.0, strategy_version: str = "v1"):
         self.risk_pct = min(2.0, max(0.25, float(risk_pct)))
+        self.strategy_version = "v2" if str(strategy_version).lower() == "v2" else "v1"
         self.risk_calculator = RiskCalculator(risk_pct=self.risk_pct, min_rr_ratio=2.0)
 
     @staticmethod
@@ -920,7 +944,11 @@ class HFTEntryArchitect:
         account_summary: Dict[str, Any],
         action: Optional[str] = None,
         risk_pct: Optional[float] = None,
+        *,
+        strategy_version: Optional[str] = None,
+        last_exit_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        eff_version = "v2" if str(strategy_version or self.strategy_version).lower() == "v2" else "v1"
         if not liq.get("success"):
             return {"success": False, "symbol": symbol, "error": liq.get("error", "Sin mapa de microestructura.")}
 
@@ -1056,6 +1084,97 @@ class HFTEntryArchitect:
                         f"falta vela M1 cerrada de giro + Tick Delta >= 16%."
                     ),
                 }
+
+        # =====================================================================
+        # MODO OPTIMIZADO v2 (Solo activo cuando eff_version == "v2"; v1 queda 100% intacto)
+        # 1) Space-to-Mean >= 1.85R en giros contra M5 (evita chocar con EMA21 M5 / VWAP antes del 1:2)
+        # 2) Asimetría Pro-Flujo vs Contra-Flujo con lectura H4 (exige fallo de subasta si va contra H4 y M5)
+        # 3) Recarga de Inventario Post-TP (evita re-vender piso o re-comprar techo recién cobrado sin pullback)
+        # =====================================================================
+        h4_bias = str(liq.get("h4_bias", macro_bias))
+        h4_aligned = (is_buy and h4_bias == "BULLISH") or ((not is_buy) and h4_bias == "BEARISH")
+        space_to_mean_r: Optional[float] = None
+
+        if eff_version == "v2" and req_action is None and is_gold_symbol(symbol):
+            ema21_m5_px = _safe_float(liq.get("ema21_m5"))
+            vwap_m1_px = _safe_float(liq.get("vwap_m1"))
+            ema9_m1_px = _safe_float(liq.get("ema9_m1"), entry_price)
+
+            # 1) Space-to-Mean cuando operamos un giro de reacción contra el flujo M5 activo
+            if is_counter_m5:
+                mean_targets = []
+                for m_px in (ema21_m5_px, vwap_m1_px):
+                    if m_px > 0:
+                        if (is_buy and m_px > entry_price + 0.15 * atr_m1) or ((not is_buy) and m_px < entry_price - 0.15 * atr_m1):
+                            mean_targets.append(abs(m_px - entry_price) / risk_distance)
+                if mean_targets:
+                    space_to_mean_r = round(min(mean_targets), 2)
+                    if space_to_mean_r < 1.85:
+                        return {
+                            "success": False,
+                            "symbol": symbol,
+                            "action": chosen_action,
+                            "setup_name": setup_name,
+                            "strategy_version": eff_version,
+                            "error": (
+                                f"Modo v2 Space-to-Mean: media dinámica (EMA21 M5/VWAP) a solo {space_to_mean_r:.2f}R "
+                                f"(< 1.85R mínimo para giro contra M5)."
+                            ),
+                        }
+
+                # 2) Si va en contra TANTO de M5 como de H4 simultáneamente, exigir barrido real + vela M1 cerrada + delta >= 18%
+                if not h4_aligned:
+                    sweep_ok = str(liq.get("micro_sweep", "NONE")) == ("BULLISH_SWEEP" if is_buy else "BEARISH_SWEEP")
+                    m1_turn = bool(liq.get("m1_closed_bull") if is_buy else liq.get("m1_closed_bear"))
+                    strong_delta = (delta_now >= 18.0) if is_buy else (delta_now <= -18.0)
+                    if not (sweep_ok and m1_turn and strong_delta):
+                        return {
+                            "success": False,
+                            "symbol": symbol,
+                            "action": chosen_action,
+                            "setup_name": setup_name,
+                            "strategy_version": eff_version,
+                            "error": (
+                                f"Modo v2 Asimetría H4+M5 ({h4_bias}/{m5_trend}): giro contra ambas temporalidades "
+                                f"exige barrido de liquidez + cierre M1 + Tick Delta >= 18%."
+                            ),
+                        }
+
+            # 3) Recarga de Inventario Post-Cierre (evita re-entrar agotado en el mismo suelo/techo tras cobrar)
+            if isinstance(last_exit_context, dict):
+                last_act = str(last_exit_context.get("action") or "").upper()
+                last_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
+                last_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
+                if last_act == chosen_action and last_px > 0 and last_age <= 720.0:
+                    if not is_buy:
+                        # Repetir SELL exige haber rebotado al menos cerca de EMA9 M1 o +0.35 ATR_M5 sobre el cierre previo
+                        reloaded = (entry_price >= ema9_m1_px - 0.20 * atr_m1) or (entry_price >= last_px + 0.35 * atr_m5)
+                        if not reloaded and entry_price <= last_px + 0.15 * atr_m5:
+                            return {
+                                "success": False,
+                                "symbol": symbol,
+                                "action": chosen_action,
+                                "setup_name": setup_name,
+                                "strategy_version": eff_version,
+                                "error": (
+                                    f"Modo v2 Recarga Post-Cierre: evita re-vender piso agotado ({entry_price:.2f} tras salir en {last_px:.2f}) "
+                                    f"sin retroceso previo a EMA9 M1 ({ema9_m1_px:.2f})."
+                                ),
+                            }
+                    else:
+                        reloaded = (entry_price <= ema9_m1_px + 0.20 * atr_m1) or (entry_price <= last_px - 0.35 * atr_m5)
+                        if not reloaded and entry_price >= last_px - 0.15 * atr_m5:
+                            return {
+                                "success": False,
+                                "symbol": symbol,
+                                "action": chosen_action,
+                                "setup_name": setup_name,
+                                "strategy_version": eff_version,
+                                "error": (
+                                    f"Modo v2 Recarga Post-Cierre: evita re-comprar techo agotado ({entry_price:.2f} tras salir en {last_px:.2f}) "
+                                    f"sin retroceso previo a EMA9 M1 ({ema9_m1_px:.2f})."
+                                ),
+                            }
 
         # Mejora #2: Distancia al primer muro institucional contrario antes del 1:2
         opposing_candidates: List[Tuple[float, str]] = []
@@ -1218,6 +1337,10 @@ class HFTEntryArchitect:
             "recommended_lot": lot_size,
             "lot_details": lot_details,
             "tp_note": tp_note,
+            "strategy_version": eff_version,
+            "h4_bias": h4_bias,
+            "h4_aligned": h4_aligned,
+            "space_to_mean_r": space_to_mean_r,
             "price_a": liq.get("price_a"),
             "price_b": liq.get("price_b"),
             "magnet_label": liq.get("magnet_label"),

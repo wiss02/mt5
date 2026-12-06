@@ -176,6 +176,13 @@ class HFTPanelHandler(BaseHTTPRequestHandler):
                     self.send_json({"success": False, "message": "Modo inválido."}, HTTPStatus.BAD_REQUEST)
                 return
 
+            if self.path == "/api/hft/strategy":
+                ver = str(payload.get("version", "v1")).strip().lower()
+                res = engine.set_strategy_version(ver)
+                lbl = "v2 (Oro Optimizado: H4 + Space-to-Mean + Recarga)" if res["strategy_version"] == "v2" else "v1 (Original Viernes Base)"
+                self.send_json({"success": True, **res, "message": f"Motor HFT activo: {lbl}."})
+                return
+
             if self.path == "/api/hft/auto_trade":
                 enabled = bool(payload.get("enabled", False))
                 risk_pct = float(payload["risk_pct"]) if payload.get("risk_pct") is not None else None
