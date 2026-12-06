@@ -120,7 +120,8 @@ class NexusHFTEngine:
             self.symbols = raw_syms
         self.risk_pct = min(2.0, max(0.25, float(risk_pct)))
         self.auto_trade = bool(auto_trade)
-        self.strategy_version: str = "v2" if str(strategy_version).lower() == "v2" else "v1"
+        sv_init = str(strategy_version).lower()
+        self.strategy_version: str = sv_init if sv_init in ("v1", "v2", "v3") else "v1"
         self.state_file = Path(state_file)
 
         self.risk_calculator = RiskCalculator(risk_pct=self.risk_pct, min_rr_ratio=2.0)
@@ -177,12 +178,15 @@ class NexusHFTEngine:
 
     def set_strategy_version(self, version: str) -> Dict[str, Any]:
         with self._lock:
-            self.strategy_version = "v2" if str(version).lower() == "v2" else "v1"
+            sv = str(version).lower()
+            self.strategy_version = sv if sv in ("v1", "v2", "v3") else "v1"
             self.entry_architect.strategy_version = self.strategy_version
-            self._push_event(
-                "SYSTEM",
-                f"Motor de entrada HFT cambiado a {'v2 (Oro Optimizado: H4 + Space-to-Mean + Recarga)' if self.strategy_version == 'v2' else 'v1 (Original Base)'}.",
-            )
+            lbl_map = {
+                "v1": "v1 (Original Base Viernes · 5 Hz)",
+                "v2": "v2 (Oro Optimizado: H4 + Space-to-Mean + Recarga · 5 Hz)",
+                "v3": "v3 (Apex Quantum · 20 Hz Ultra-Frecuencia M1 + VWAP Z-Score)",
+            }
+            self._push_event("SYSTEM", f"Motor de entrada HFT cambiado a {lbl_map[self.strategy_version]}.")
             self._persist_state_locked()
             return {"strategy_version": self.strategy_version}
 
@@ -680,7 +684,8 @@ class NexusHFTEngine:
             pass
 
         cd_key = (login, RiskGuardian._clean_base_symbol(canon_symbol), action.upper())
-        self._entry_cooldowns[cd_key] = time.monotonic() + 30.0
+        cd_sec = 10.0 if self.strategy_version == "v3" else 30.0
+        self._entry_cooldowns[cd_key] = time.monotonic() + cd_sec
 
         msg = (
             f"⚡ [HFT EJECUTADO #{ticket}] {broker_sym} {action} {order_res.get('volume', lot)} lotes "
@@ -917,7 +922,7 @@ class NexusHFTEngine:
                 "scan_cycles": self.scan_cycles,
                 "last_pulse_ms": self.last_pulse_ms,
                 "last_scan_ms": self.last_scan_ms,
-                "pulse_hz": 5.0,
+                "pulse_hz": 20.0 if self.strategy_version == "v3" else 5.0,
             },
             "session": detect_market_session(),
             "macro_snapshot": self.gold_macro,
@@ -954,15 +959,15 @@ class NexusHFTEngine:
             return snap
 
     def _fast_loop(self) -> None:
-        while not self._stop_event.wait(0.20):
+        while not self._stop_event.wait(0.05 if self.strategy_version == "v3" else 0.20):
             try:
                 if self.connector.is_connected:
                     self.pulse_fast_loop()
             except Exception:
-                logging.exception("Error en lazo rápido HFT 200ms")
+                logging.exception("Error en lazo rápido HFT")
 
     def _scanner_loop(self) -> None:
-        while not self._stop_event.wait(0.80):
+        while not self._stop_event.wait(0.25 if self.strategy_version == "v3" else 0.80):
             try:
                 if self.connector.is_connected:
                     self.scan_all_microstructure()
@@ -1022,7 +1027,7 @@ class NexusHFTEngine:
                         prev_mode = str(prev["mode"]).upper()
                     if prev.get("risk_pct") is not None:
                         self.set_risk_pct(float(prev["risk_pct"]))
-                    if prev.get("strategy_version") in ("v1", "v2"):
+                    if prev.get("strategy_version") in ("v1", "v2", "v3"):
                         self.strategy_version = str(prev["strategy_version"])
                         self.entry_architect.strategy_version = self.strategy_version
         except Exception:

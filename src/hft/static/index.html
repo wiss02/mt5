@@ -17,7 +17,7 @@
       <div class="brand-badge"><i class="bi bi-lightning-charge-fill"></i></div>
       <div>
         <div class="fw-bold fs-5 lh-1">Nexus HFT Gold Turbo <span class="badge bg-warning text-dark ms-1">SOLO ORO · XAUUSD</span></div>
-        <small class="text-info-emphasis">Order Flow Tick-by-Tick · Pulso 200ms · Escáner 800ms · Riesgo &le; 2.0%</small>
+        <small class="text-info-emphasis">Order Flow Tick-by-Tick · Pulso 5 Hz / 20 Hz Quantum · Riesgo &le; 2.0%</small>
       </div>
     </div>
 
@@ -33,9 +33,10 @@
         <button id="btn-real" type="button" class="btn btn-outline-danger">REAL (USC)</button>
       </div>
 
-      <select id="strategy-select" class="form-select form-select-sm w-auto" title="Versión del motor de entrada (v1 intacto vs v2 optimizado)">
-        <option value="v1" selected>Motor v1 (Base Viernes)</option>
-        <option value="v2">Motor v2 (Oro Optimizado H4)</option>
+      <select id="strategy-select" class="form-select form-select-sm w-auto" title="Versión del motor de entrada (v1 intacto, v2 H4 o v3 20 Hz)">
+        <option value="v1" selected>Motor v1 (Base Viernes · 5 Hz)</option>
+        <option value="v2">Motor v2 (Oro Optimizado H4 · 5 Hz)</option>
+        <option value="v3">Motor v3 (Apex Quantum · 20 Hz)</option>
       </select>
 
       <select id="risk-select" class="form-select form-select-sm w-auto" title="Riesgo por operación (máx. 2.0%)">

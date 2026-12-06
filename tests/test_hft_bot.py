@@ -836,6 +836,137 @@ class HFTBotTests(unittest.TestCase):
         self.assertFalse(res_v2_reload_blk["success"])
         self.assertIn("Recarga Post-Cierre", res_v2_reload_blk["error"])
 
+    def test_v3_apex_quantum_sensors_chop_shield_cent_sl_and_20hz(self):
+        arch = HFTEntryArchitect(risk_pct=2.0, strategy_version="v3")
+        now = datetime.now(timezone.utc)
+        tick_cent = {
+            "symbol": "XAUUSD.sc",
+            "bid": 3750.00,
+            "ask": 3750.35,
+            "spread_pips": 3.5,
+            "digits": 2,
+            "point": 0.01,
+            "pip_size": 0.10,
+            "time": now,
+            "time_utc": now,
+            "trade_tick_size": 0.01,
+            "trade_tick_value": 1.0,
+            "trade_tick_value_loss": 1.0,
+            "volume_min": 0.01,
+            "volume_max": 100.0,
+            "volume_step": 0.01,
+        }
+        acct_cent = {
+            "mode": "REAL",
+            "login": 36465514,
+            "currency": "USC",
+            "balance": 12000.0,
+            "equity": 12000.0,
+            "free_margin": 12000.0,
+            "leverage": 1000,
+        }
+        flow_buy = {
+            "tick_delta_pct": 18.0,
+            "velocity_ratio": 1.40,
+            "ticks_per_sec": 8.0,
+            "absorption_state": "BULLISH_IGNITION",
+            "current_spread_pips": 3.5,
+            "sustained_bull_pulses": 2,
+            "sustained_delta_pct": 16.0,
+        }
+        base_liq = {
+            "success": True,
+            "symbol": "XAUUSD.sc",
+            "digits": 2,
+            "point": 0.01,
+            "pip_size": 0.10,
+            "macro_bias": "BULLISH",
+            "h4_bias": "BULLISH",
+            "m5_trend": "BULLISH",
+            "adx_m5": 27.0,
+            "eff_adx": 27.0,
+            "atr_m1": 2.4,
+            "atr_m5": 6.0,
+            "swing_low_m1": 3746.5,
+            "micro_swing_low_5m1": 3748.2,
+            "swing_low_m5": 3744.0,
+            "swing_high_m1": 3754.0,
+            "micro_swing_high_5m1": 3752.0,
+            "swing_high_m5": 3758.0,
+            "ema9_m1": 3749.6,
+            "ema21_m1": 3748.5,
+            "ema21_m5": 3747.0,
+            "vwap_m1": 3748.0,
+            "micro_vwap_30": 3748.4,
+            "vwap_zscore": 0.55,
+            "kaufman_er_m1": 0.44,
+            "m1_squeeze_bull": True,
+            "m1_squeeze_bear": False,
+            "m1_ema9_kiss_bull": True,
+            "m1_ema9_kiss_bear": False,
+            "m1_last_close": 3750.0,
+            "m1_closed_bull": True,
+            "range_pos_pct": 62.0,
+            "micro_sweep": "NONE",
+            "micro_fvgs": [],
+            "upper_magnets": [(3764.0, "PDH")],
+            "lower_magnets": [(3744.0, "PDL")],
+            "price_a": 3748.2,
+            "price_b": 3764.0,
+            "magnet_label": "PDH",
+        }
+
+        # 1. Ignición Micro-Squeeze en Cent ($0.35 spread) exige piso SL >= 12x spread ($4.20) + Runner Cuántico 2.95R
+        res_sq = arch.design_entry("XAUUSD.sc", tick_cent, flow_buy, base_liq, acct_cent, strategy_version="v3")
+        self.assertTrue(res_sq["success"], res_sq.get("error"))
+        self.assertEqual(res_sq["setup_name"], "V3_MICRO_SQUEEZE_IGNITION")
+        self.assertEqual(res_sq["strategy_version"], "v3")
+        self.assertGreaterEqual(round(res_sq["entry_price"] - res_sq["optimal_sl"], 2), 4.20)
+        self.assertEqual(res_sq["trade_style"], "TREND_RUNNER")
+        self.assertEqual(res_sq["effective_tp_ratio"], 2.95)
+        self.assertLessEqual(res_sq["lot_details"]["actual_risk_pct"], 2.0)
+
+        # 2. Filtro Anti-Serrucho en centro de VWAP (ER < 0.16 y |Z| < 0.85 sin squeeze ni barrido -> WAIT_V3_CHOP_FILTER)
+        liq_chop = dict(base_liq, kaufman_er_m1=0.11, vwap_zscore=0.20, m1_squeeze_bull=False, m1_ema9_kiss_bull=False, micro_sweep="NONE")
+        res_chop = arch.design_entry("XAUUSD.sc", tick_cent, flow_buy, liq_chop, acct_cent, strategy_version="v3")
+        self.assertFalse(res_chop["success"])
+        self.assertEqual(res_chop["setup_name"], "WAIT_V3_CHOP_FILTER")
+
+        # 3. Escudo Pro-Flujo v3: bloquea FVG Pullback contra tendencia M5 activa (ADX >= 22)
+        liq_ct = dict(
+            base_liq,
+            m5_trend="BEARISH",
+            m1_fan_bull=True,
+            m1_squeeze_bull=False,
+            m1_ema9_kiss_bull=False,
+            vwap_zscore=-0.5,
+            kaufman_er_m1=0.30,
+        )
+        res_ct_blk = arch.design_entry("XAUUSD.sc", tick_cent, flow_buy, liq_ct, acct_cent, strategy_version="v3")
+        self.assertFalse(res_ct_blk["success"])
+        self.assertIn("Escudo Pro-Flujo", res_ct_blk["error"])
+
+        # 4. Selector de motor v1 / v2 / v3 y pulso 20 Hz en NexusHFTEngine
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = _DummyHFTConnector(currency="USD", balance=5800.0)
+            eng = NexusHFTEngine(
+                connector=conn,
+                symbols=["XAUUSD"],
+                state_file=Path(tmp) / "hft_v3_state.json",
+                gold_only=True,
+                journal_db_path=Path(tmp) / "hft_v3.duckdb",
+                strategy_version="v1",
+            )
+            self.assertEqual(eng.get_snapshot()["telemetry"]["pulse_hz"], 5.0)
+            eng.set_strategy_version("v3")
+            snap_v3 = eng.get_snapshot()
+            self.assertEqual(snap_v3["strategy_version"], "v3")
+            self.assertEqual(snap_v3["telemetry"]["pulse_hz"], 20.0)
+            eng.set_strategy_version("v2")
+            self.assertEqual(eng.get_snapshot()["strategy_version"], "v2")
+            eng.set_strategy_version("v1")
+            self.assertEqual(eng.get_snapshot()["strategy_version"], "v1")
+
 
 if __name__ == "__main__":
     unittest.main()

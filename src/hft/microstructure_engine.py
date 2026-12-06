@@ -626,6 +626,49 @@ class MicroLiquidityMapper:
         swing_low_m5 = float(l5_s.iloc[-12:].min())
         swing_high_m1 = float(h1_s.iloc[-12:].max())
         swing_low_m1 = float(l1_s.iloc[-12:].min())
+        micro_swing_high_5m1 = float(h1_s.iloc[-5:].max())
+        micro_swing_low_5m1 = float(l1_s.iloc[-5:].min())
+
+        # Sensores Cuánticos M1 para Motor v3 (Z-Score VWAP, Eficiencia de Kaufman, Micro-Squeeze y Surf EMA9)
+        tail_n = min(len(typical_1), 30)
+        tp_30 = typical_1.tail(tail_n)
+        vol_30 = v1.tail(tail_n)
+        vol_30_sum = float(vol_30.sum())
+        micro_vwap_30 = float((tp_30 * vol_30).sum() / vol_30_sum) if vol_30_sum > 0 else float(tp_30.mean())
+        vwap_zscore = round((mid_price - vwap_m1) / max(vwap_std, atr_m1 * 0.85, point), 2)
+        if len(c1) >= 14:
+            net_er = abs(float(c1.iloc[-1]) - float(c1.iloc[-13]))
+            path_er = float(c1.diff().tail(12).abs().sum())
+            kaufman_er_m1 = round(net_er / max(path_er, point), 3)
+        else:
+            kaufman_er_m1 = 0.35
+
+        rng_m1 = (h1_s - l1_s)
+        mean_rng_24 = float(rng_m1.tail(24).mean()) if len(rng_m1) >= 24 else atr_m1
+        box_slice_hi = h1_s.iloc[-8:-2]
+        box_slice_lo = l1_s.iloc[-8:-2]
+        box_compressed = float((box_slice_hi - box_slice_lo).mean()) <= (0.92 * mean_rng_24) if len(box_slice_hi) >= 4 else False
+        box_hi = float(box_slice_hi.max()) if len(box_slice_hi) >= 4 else swing_high_m1
+        box_lo = float(box_slice_lo.min()) if len(box_slice_hi) >= 4 else swing_low_m1
+        last_body_m1 = abs(m1_last_close - m1_last_open)
+        last_rng_m1 = max(float(h1_s.iloc[-1] - l1_s.iloc[-1]), point)
+        m1_squeeze_bull = bool(box_compressed and m1_last_close > box_hi and m1_last_close > m1_last_open and (last_body_m1 / last_rng_m1) >= 0.50)
+        m1_squeeze_bear = bool(box_compressed and m1_last_close < box_lo and m1_last_close < m1_last_open and (last_body_m1 / last_rng_m1) >= 0.50)
+
+        m1_ema9_kiss_bull = bool(
+            ema9_m1 > ema21_m1
+            and float(l1_s.iloc[-2:].min()) <= (ema9_m1 + 0.42 * atr_m1)
+            and m1_last_close > ema9_m1
+            and (m1_last_close - ema9_m1) <= (0.85 * atr_m1)
+            and (m1_last_close > m1_last_open or m1_closed_bull)
+        )
+        m1_ema9_kiss_bear = bool(
+            ema9_m1 < ema21_m1
+            and float(h1_s.iloc[-2:].max()) >= (ema9_m1 - 0.42 * atr_m1)
+            and m1_last_close < ema9_m1
+            and (ema9_m1 - m1_last_close) <= (0.85 * atr_m1)
+            and (m1_last_close < m1_last_open or m1_closed_bear)
+        )
 
         upper_candidates: List[Tuple[float, str]] = []
         lower_candidates: List[Tuple[float, str]] = []
@@ -771,6 +814,15 @@ class MicroLiquidityMapper:
             "rsi_m5": round(rsi_m5, 1),
             "swing_high_m1": round(swing_high_m1, digits),
             "swing_low_m1": round(swing_low_m1, digits),
+            "micro_swing_high_5m1": round(micro_swing_high_5m1, digits),
+            "micro_swing_low_5m1": round(micro_swing_low_5m1, digits),
+            "micro_vwap_30": round(micro_vwap_30, digits),
+            "vwap_zscore": vwap_zscore,
+            "kaufman_er_m1": kaufman_er_m1,
+            "m1_squeeze_bull": m1_squeeze_bull,
+            "m1_squeeze_bear": m1_squeeze_bear,
+            "m1_ema9_kiss_bull": m1_ema9_kiss_bull,
+            "m1_ema9_kiss_bear": m1_ema9_kiss_bear,
             "swing_high_m5": round(swing_high_m5, digits),
             "swing_low_m5": round(swing_low_m5, digits),
             "range_low_6h": round(range_low_6h, digits),
@@ -801,7 +853,8 @@ class HFTEntryArchitect:
 
     def __init__(self, risk_pct: float = 2.0, strategy_version: str = "v1"):
         self.risk_pct = min(2.0, max(0.25, float(risk_pct)))
-        self.strategy_version = "v2" if str(strategy_version).lower() == "v2" else "v1"
+        sv = str(strategy_version).lower()
+        self.strategy_version = sv if sv in ("v1", "v2", "v3") else "v1"
         self.risk_calculator = RiskCalculator(risk_pct=self.risk_pct, min_rr_ratio=2.0)
 
     @staticmethod
@@ -825,6 +878,7 @@ class HFTEntryArchitect:
         tick_flow: Dict[str, Any],
         liq: Dict[str, Any],
         forced_action: Optional[str] = None,
+        strategy_version: str = "v1",
     ) -> Tuple[Optional[str], str, int, List[str]]:
         is_oil = RiskCalculator.is_oil_symbol(symbol)
         delta = _safe_float(tick_flow.get("tick_delta_pct"), 0.0)
@@ -834,6 +888,9 @@ class HFTEntryArchitect:
         m1_close = _safe_float(liq.get("m1_last_close"))
         ema9_m1 = _safe_float(liq.get("ema9_m1"))
         ema21_m1 = _safe_float(liq.get("ema21_m1"))
+        vwap_m1 = _safe_float(liq.get("vwap_m1"), ema21_m1)
+        vwap_z = _safe_float(liq.get("vwap_zscore"), 0.0)
+        er_m1 = _safe_float(liq.get("kaufman_er_m1"), 0.35)
         atr_m1 = max(_safe_float(liq.get("atr_m1")), _safe_float(liq.get("point"), 0.00001))
         m5_trend = str(liq.get("m5_trend", "NEUTRAL"))
         adx = _safe_float(liq.get("eff_adx"), 20.0)
@@ -841,6 +898,84 @@ class HFTEntryArchitect:
         fvgs = liq.get("micro_fvgs", [])
 
         reasons: List[str] = []
+
+        # === MOTOR v3 APEX QUANTUM (20 Hz · Superconjunto Cuántico M1 + SMC Institucional) ===
+        if strategy_version == "v3" and is_gold_symbol(symbol) and forced_action is None:
+            # 1) Escudo Anti-Serrucho Muerto en el Centro del VWAP: si ER < 0.16 y |Z| < 0.85 sin squeeze ni barrido, no regalar spread
+            dead_center_chop = (
+                er_m1 < 0.16
+                and abs(vwap_z) < 0.85
+                and not liq.get("m1_squeeze_bull")
+                and not liq.get("m1_squeeze_bear")
+                and sweep == "NONE"
+            )
+            if dead_center_chop:
+                return None, "WAIT_V3_CHOP_FILTER", 0, ["v3 Filtro Anti-Serrucho: ruido M1 sin eficiencia (ER < 0.16) en centro de VWAP."]
+
+            v3_buy_score = 0
+            v3_buy_setup = "NO_SETUP"
+            v3_sell_score = 0
+            v3_sell_setup = "NO_SETUP"
+
+            # Candidatos BUY Cuánticos v3 (Ignición Squeeze, Surf de Cinta Pro-M5 con ADX >= 18.5, Snapback Estadístico en Rango)
+            if liq.get("m1_squeeze_bull") and delta >= 12.0 and (m5_trend == "BULLISH" or (m5_trend == "NEUTRAL" and m1_close >= vwap_m1) or adx < 22.0):
+                v3_buy_setup = "V3_MICRO_SQUEEZE_IGNITION"
+                v3_buy_score = 88
+                reasons.append(f"Ignición de Micro-Squeeze M1 alcista (ER {er_m1:.2f}, delta {delta:+.1f}%)")
+            elif (
+                liq.get("m1_ema9_kiss_bull")
+                and m5_trend == "BULLISH"
+                and adx >= 18.5
+                and ema9_m1 >= ema21_m1
+                and er_m1 >= 0.24
+                and delta >= 12.0
+            ):
+                v3_buy_setup = "V3_RIBBON_SURF_SCALP"
+                v3_buy_score = 87
+                reasons.append(f"Surf cuántico sobre EMA9 M1 en ola alcista M5 (ADX {adx:.1f}, ER {er_m1:.2f})")
+            elif (
+                vwap_z <= -1.25
+                and adx < 25.0
+                and er_m1 < 0.42
+                and (sweep == "BULLISH_SWEEP" or liq.get("m1_closed_bull"))
+                and delta >= 12.0
+            ):
+                v3_buy_setup = "V3_VWAP_ZSCORE_SNAPBACK"
+                v3_buy_score = 85
+                reasons.append(f"Reversión estadística en rango a VWAP desde Z={vwap_z:+.2f}σ (ADX {adx:.1f})")
+
+            # Candidatos SELL Cuánticos v3
+            if liq.get("m1_squeeze_bear") and delta <= -12.0 and (m5_trend == "BEARISH" or (m5_trend == "NEUTRAL" and m1_close <= vwap_m1) or adx < 22.0):
+                v3_sell_setup = "V3_MICRO_SQUEEZE_IGNITION"
+                v3_sell_score = 88
+                reasons.append(f"Ignición de Micro-Squeeze M1 bajista (ER {er_m1:.2f}, delta {delta:+.1f}%)")
+            elif (
+                liq.get("m1_ema9_kiss_bear")
+                and m5_trend == "BEARISH"
+                and adx >= 18.5
+                and ema9_m1 <= ema21_m1
+                and er_m1 >= 0.24
+                and delta <= -12.0
+            ):
+                v3_sell_setup = "V3_RIBBON_SURF_SCALP"
+                v3_sell_score = 87
+                reasons.append(f"Surf cuántico bajo EMA9 M1 en ola bajista M5 (ADX {adx:.1f}, ER {er_m1:.2f})")
+            elif (
+                vwap_z >= 1.25
+                and adx < 25.0
+                and er_m1 < 0.42
+                and (sweep == "BEARISH_SWEEP" or liq.get("m1_closed_bear"))
+                and delta <= -12.0
+            ):
+                v3_sell_setup = "V3_VWAP_ZSCORE_SNAPBACK"
+                v3_sell_score = 85
+                reasons.append(f"Reversión estadística en rango a VWAP desde Z={vwap_z:+.2f}σ (ADX {adx:.1f})")
+
+            if v3_buy_score >= v3_sell_score and v3_buy_score > 0:
+                return "BUY", v3_buy_setup, v3_buy_score, reasons
+            if v3_sell_score > 0:
+                return "SELL", v3_sell_setup, v3_sell_score, reasons
+            # Si no disparó un setup cuántico M1 puro, cae al superconjunto institucional SMC (Sweep, FVG, Momentum, Continuation)
 
         # Evaluar candidato BUY (prohibido en Petróleo)
         buy_score = 0
@@ -948,7 +1083,8 @@ class HFTEntryArchitect:
         strategy_version: Optional[str] = None,
         last_exit_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        eff_version = "v2" if str(strategy_version or self.strategy_version).lower() == "v2" else "v1"
+        sv = str(strategy_version or self.strategy_version).lower()
+        eff_version = sv if sv in ("v1", "v2", "v3") else "v1"
         if not liq.get("success"):
             return {"success": False, "symbol": symbol, "error": liq.get("error", "Sin mapa de microestructura.")}
 
@@ -964,7 +1100,7 @@ class HFTEntryArchitect:
             }
 
         chosen_action, setup_name, setup_score, setup_reasons = self._select_setup(
-            symbol, tick_flow, liq, forced_action=req_action
+            symbol, tick_flow, liq, forced_action=req_action, strategy_version=eff_version
         )
         if not chosen_action:
             return {
@@ -994,12 +1130,13 @@ class HFTEntryArchitect:
         gold_trend_pullback_ok = bool(
             is_gold_symbol(symbol)
             and req_action is None
-            and eff_adx_pre >= 26.0
-            and near_m1_ema
-            and ((is_buy and m5_tr_pre == "BULLISH") or ((not is_buy) and m5_tr_pre == "BEARISH"))
+            and (
+                (eff_adx_pre >= 26.0 and near_m1_ema and ((is_buy and m5_tr_pre == "BULLISH") or ((not is_buy) and m5_tr_pre == "BEARISH")))
+                or (eff_version == "v3" and setup_name in ("V3_MICRO_SQUEEZE_IGNITION", "V3_RIBBON_SURF_SCALP", "V3_M1_FVG_CONTINUATION"))
+            )
         )
         if not is_buy:
-            min_sell_pos = 45.0 if is_oil else (12.0 if gold_trend_pullback_ok else 35.0)
+            min_sell_pos = 45.0 if is_oil else ((8.0 if eff_version == "v3" else 12.0) if gold_trend_pullback_ok else (22.0 if (eff_version == "v3" and setup_name == "V3_VWAP_ZSCORE_SNAPBACK") else 35.0))
             if range_pos < min_sell_pos:
                 return {
                     "success": False,
@@ -1009,7 +1146,7 @@ class HFTEntryArchitect:
                     "error": f"Filtro Anti-Piso: Prohibido VENDER en suelo de 6h ({range_pos:.1f}% < {min_sell_pos:.0f}%).",
                 }
         else:
-            max_buy_pos = 88.0 if gold_trend_pullback_ok else 75.0
+            max_buy_pos = (92.0 if eff_version == "v3" else 88.0) if gold_trend_pullback_ok else (78.0 if (eff_version == "v3" and setup_name == "V3_VWAP_ZSCORE_SNAPBACK") else 75.0)
             if range_pos > max_buy_pos:
                 return {
                     "success": False,
@@ -1027,23 +1164,50 @@ class HFTEntryArchitect:
             int(tick.get("trade_freeze_level", 0) or 0) * point,
         )
 
-        sl_floor_dist = max(min_pips * pip_sz, 1.15 * atr_m1, 4.55 * spread_price, 1.5 * broker_stops_dist)
-        if is_gold_symbol(symbol):
-            sl_ceil_dist = max(sl_floor_dist, min(max_pips * pip_sz, 1.15 * atr_m5))
+        if eff_version == "v3" and is_gold_symbol(symbol):
+            # SL Cuántico Adaptativo al Spread Real (Regla >= 12x Spread):
+            # Piso calibrado en 41 pips ($4.10) para situarse fuera de la zona de barrido de mechas M1 ($3.60-$3.70),
+            # y techo ágil de 78 pips ($7.80) para rotación rápida 1:2 ("entra y sale") en minutos + escudo Cent >= 12x spread.
+            sl_floor_dist = max(35.0 * pip_sz, 12.0 * spread_price, 1.04 * atr_m1, 1.5 * broker_stops_dist)
+            sl_ceil_dist = max(sl_floor_dist, min(78.0 * pip_sz, 1.08 * atr_m5))
+            buffer = 0.22 * atr_m1 + spread_price
+            use_fast_5m1 = setup_name in ("V3_MICRO_SQUEEZE_IGNITION", "V3_RIBBON_SURF_SCALP")
+            if is_buy:
+                anchor_lo = (
+                    _safe_float(liq.get("micro_swing_low_5m1"), _safe_float(liq.get("swing_low_m1"), entry_price))
+                    if use_fast_5m1
+                    else _safe_float(liq.get("swing_low_m1"), entry_price)
+                )
+                raw_dist = (entry_price - (anchor_lo - buffer)) if anchor_lo < entry_price else (1.30 * atr_m1)
+                sl_dist = max(sl_floor_dist, min(sl_ceil_dist, raw_dist))
+                optimal_sl = round(entry_price - sl_dist, digits)
+            else:
+                anchor_hi = (
+                    _safe_float(liq.get("micro_swing_high_5m1"), _safe_float(liq.get("swing_high_m1"), entry_price))
+                    if use_fast_5m1
+                    else _safe_float(liq.get("swing_high_m1"), entry_price)
+                )
+                raw_dist = ((anchor_hi + buffer) - entry_price) if anchor_hi > entry_price else (1.30 * atr_m1)
+                sl_dist = max(sl_floor_dist, min(sl_ceil_dist, raw_dist))
+                optimal_sl = round(entry_price + sl_dist, digits)
         else:
-            sl_ceil_dist = max(sl_floor_dist, max_pips * pip_sz, 1.35 * atr_m5)
-        buffer = 0.25 * atr_m1 + spread_price
+            sl_floor_dist = max(min_pips * pip_sz, 1.15 * atr_m1, 4.55 * spread_price, 1.5 * broker_stops_dist)
+            if is_gold_symbol(symbol):
+                sl_ceil_dist = max(sl_floor_dist, min(max_pips * pip_sz, 1.15 * atr_m5))
+            else:
+                sl_ceil_dist = max(sl_floor_dist, max_pips * pip_sz, 1.35 * atr_m5)
+            buffer = 0.25 * atr_m1 + spread_price
 
-        if is_buy:
-            struct_floor = min(_safe_float(liq.get("swing_low_m1"), entry_price), _safe_float(liq.get("swing_low_m5"), entry_price))
-            raw_dist = (entry_price - (struct_floor - buffer)) if struct_floor < entry_price else (1.4 * atr_m1)
-            sl_dist = max(sl_floor_dist, min(sl_ceil_dist, raw_dist))
-            optimal_sl = round(entry_price - sl_dist, digits)
-        else:
-            struct_ceil = max(_safe_float(liq.get("swing_high_m1"), entry_price), _safe_float(liq.get("swing_high_m5"), entry_price))
-            raw_dist = ((struct_ceil + buffer) - entry_price) if struct_ceil > entry_price else (1.4 * atr_m1)
-            sl_dist = max(sl_floor_dist, min(sl_ceil_dist, raw_dist))
-            optimal_sl = round(entry_price + sl_dist, digits)
+            if is_buy:
+                struct_floor = min(_safe_float(liq.get("swing_low_m1"), entry_price), _safe_float(liq.get("swing_low_m5"), entry_price))
+                raw_dist = (entry_price - (struct_floor - buffer)) if struct_floor < entry_price else (1.4 * atr_m1)
+                sl_dist = max(sl_floor_dist, min(sl_ceil_dist, raw_dist))
+                optimal_sl = round(entry_price - sl_dist, digits)
+            else:
+                struct_ceil = max(_safe_float(liq.get("swing_high_m1"), entry_price), _safe_float(liq.get("swing_high_m5"), entry_price))
+                raw_dist = ((struct_ceil + buffer) - entry_price) if struct_ceil > entry_price else (1.4 * atr_m1)
+                sl_dist = max(sl_floor_dist, min(sl_ceil_dist, raw_dist))
+                optimal_sl = round(entry_price + sl_dist, digits)
 
         risk_distance = max(abs(entry_price - optimal_sl), point)
         spread_to_sl_ratio = round(spread_price / risk_distance, 3)
@@ -1094,6 +1258,64 @@ class HFTEntryArchitect:
         h4_bias = str(liq.get("h4_bias", macro_bias))
         h4_aligned = (is_buy and h4_bias == "BULLISH") or ((not is_buy) and h4_bias == "BEARISH")
         space_to_mean_r: Optional[float] = None
+
+        if eff_version in ("v2", "v3") and req_action is None and is_gold_symbol(symbol):
+            ema21_m5_px = _safe_float(liq.get("ema21_m5"))
+            vwap_m1_px = _safe_float(liq.get("vwap_m1"))
+            ema9_m1_px = _safe_float(liq.get("ema9_m1"), entry_price)
+
+            if eff_version == "v3":
+                # Escudo Pro-Flujo v3: prohibido usar setups de continuación (FVG Pullback / Momentum Break) contra tendencia M5 activa (ADX >= 22)
+                if is_counter_m5 and eff_adx >= 22.0 and setup_name in ("DISPLACEMENT_FVG_PULLBACK", "MOMENTUM_BREAK_RETEST"):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "strategy_version": eff_version,
+                        "error": f"v3 Escudo Pro-Flujo: {setup_name} bloqueado contra tendencia M5 activa ({m5_trend}, ADX {eff_adx:.1f}).",
+                    }
+                # En v3 (20 Hz): los giros Z-Score contra tendencia exigen espacio real hasta VWAP 30m o VWAP sesión (>= 1.55R)
+                target_mean_px = _safe_float(liq.get("micro_vwap_30"), vwap_m1_px)
+                if setup_name == "V3_VWAP_ZSCORE_SNAPBACK" and target_mean_px > 0:
+                    dist_vwap_r = max(
+                        abs(target_mean_px - entry_price) / risk_distance,
+                        (abs(vwap_m1_px - entry_price) / risk_distance) if vwap_m1_px > 0 else 0.0,
+                    )
+                    space_to_mean_r = round(dist_vwap_r, 2)
+                    if dist_vwap_r < 1.55:
+                        return {
+                            "success": False,
+                            "symbol": symbol,
+                            "action": chosen_action,
+                            "setup_name": setup_name,
+                            "strategy_version": eff_version,
+                            "error": f"v3 Space-to-VWAP insuficiente ({dist_vwap_r:.2f}R < 1.55R).",
+                        }
+                # Recarga rápida M1 tras cierre (evita re-entrar exactamente en el mismo precio agotado antes de 3 min sin tocar EMA9 M1)
+                if isinstance(last_exit_context, dict):
+                    last_act = str(last_exit_context.get("action") or "").upper()
+                    last_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
+                    last_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
+                    if last_act == chosen_action and last_px > 0 and last_age <= 180.0:
+                        if not is_buy and entry_price <= last_px and entry_price < (ema9_m1_px - 0.35 * atr_m1):
+                            return {
+                                "success": False,
+                                "symbol": symbol,
+                                "action": chosen_action,
+                                "setup_name": setup_name,
+                                "strategy_version": eff_version,
+                                "error": "v3 Recarga M1: esperando micro-rebote a EMA9 M1 antes de repetir SELL.",
+                            }
+                        if is_buy and entry_price >= last_px and entry_price > (ema9_m1_px + 0.35 * atr_m1):
+                            return {
+                                "success": False,
+                                "symbol": symbol,
+                                "action": chosen_action,
+                                "setup_name": setup_name,
+                                "strategy_version": eff_version,
+                                "error": "v3 Recarga M1: esperando micro-pullback a EMA9 M1 antes de repetir BUY.",
+                            }
 
         if eff_version == "v2" and req_action is None and is_gold_symbol(symbol):
             ema21_m5_px = _safe_float(liq.get("ema21_m5"))
@@ -1215,12 +1437,14 @@ class HFTEntryArchitect:
             nearest_magnet_r = round(abs(float(m_lvl) - entry_price) / risk_distance, 2)
             nearest_magnet_label = m_lbl
 
-        # Cobro Directo 1:2.05 vs Runner en ADX >= 28
-        if not is_counter_trend and eff_adx >= 28.0 and (nearest_magnet_r is None or nearest_magnet_r >= 2.40):
+        # Cobro Directo 1:2.05 vs Runner en ADX >= 28 (o Runner Cuántico v3 en ADX >= 25 + Kaufman ER >= 0.38)
+        er_m1_now = _safe_float(liq.get("kaufman_er_m1"), 0.30)
+        v3_quantum_runner = bool(eff_version == "v3" and eff_adx >= 25.0 and er_m1_now >= 0.38)
+        if not is_counter_trend and (eff_adx >= 28.0 or v3_quantum_runner) and (nearest_magnet_r is None or nearest_magnet_r >= 2.40):
             trade_style = "TREND_RUNNER"
             runner_potential = True
-            effective_tp_ratio = 2.85
-            tp_note = f"Modo Runner HFT (ADX {eff_adx:.1f} >= 28): Candado +1.65R en 2.0R, +2.00R en +2.35R y expansión M1/M5"
+            effective_tp_ratio = 2.95 if (eff_version == "v3" and er_m1_now >= 0.44) else 2.85
+            tp_note = f"Modo Runner HFT (ADX {eff_adx:.1f}, ER {er_m1_now:.2f}): Candado +1.65R en 2.0R, +2.00R en +2.35R y expansión M1/M5"
         elif nearest_magnet_r is not None and 2.02 <= nearest_magnet_r <= 2.25:
             trade_style = "DIRECT_1_TO_2"
             runner_potential = False

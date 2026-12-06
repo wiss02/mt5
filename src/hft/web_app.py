@@ -179,8 +179,12 @@ class HFTPanelHandler(BaseHTTPRequestHandler):
             if self.path == "/api/hft/strategy":
                 ver = str(payload.get("version", "v1")).strip().lower()
                 res = engine.set_strategy_version(ver)
-                lbl = "v2 (Oro Optimizado: H4 + Space-to-Mean + Recarga)" if res["strategy_version"] == "v2" else "v1 (Original Viernes Base)"
-                self.send_json({"success": True, **res, "message": f"Motor HFT activo: {lbl}."})
+                lbl_map = {
+                    "v1": "v1 (Original Viernes Base · 5 Hz)",
+                    "v2": "v2 (Oro Optimizado H4 · 5 Hz)",
+                    "v3": "v3 (Apex Quantum · 20 Hz Ultra-Frecuencia M1)",
+                }
+                self.send_json({"success": True, **res, "message": f"Motor HFT activo: {lbl_map.get(res['strategy_version'], 'v1')}."})
                 return
 
             if self.path == "/api/hft/auto_trade":

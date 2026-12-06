@@ -130,15 +130,21 @@ class HFTCommittee:
             veto_reasons.append("Cinta muerta (baja frecuencia de ticks) sin liquidez para HFT.")
         if spread_spike > 2.25 and curr_spread > 0.5:
             veto_reasons.append(f"Pico anómalo de spread ({spread_spike:.2f}x sobre mediana).")
+        strat_ver = str(entry_plan.get("strategy_version") or "v1").lower()
+        setup_nm = str(entry_plan.get("setup_name") or "")
         m5_trend_pre = str(liq_map.get("m5_trend", "NEUTRAL"))
         gold_trend_cont = bool(
             ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
-            and eff_adx >= 26.0
-            and ((action == "BUY" and m5_trend_pre == "BULLISH") or (action == "SELL" and m5_trend_pre == "BEARISH"))
+            and (
+                (eff_adx >= 26.0 and ((action == "BUY" and m5_trend_pre == "BULLISH") or (action == "SELL" and m5_trend_pre == "BEARISH")))
+                or (strat_ver == "v3" and setup_nm in ("V3_MICRO_SQUEEZE_IGNITION", "V3_RIBBON_SURF_SCALP", "V3_M1_FVG_CONTINUATION"))
+            )
         )
-        if action == "SELL" and range_pos < (45.0 if is_oil else (12.0 if gold_trend_cont else 35.0)):
+        min_s_gate = 45.0 if is_oil else ((8.0 if strat_ver == "v3" else 12.0) if gold_trend_cont else (22.0 if (strat_ver == "v3" and setup_nm == "V3_VWAP_ZSCORE_SNAPBACK") else 35.0))
+        max_b_gate = (92.0 if strat_ver == "v3" else 88.0) if gold_trend_cont else (78.0 if (strat_ver == "v3" and setup_nm == "V3_VWAP_ZSCORE_SNAPBACK") else 75.0)
+        if action == "SELL" and range_pos < min_s_gate:
             veto_reasons.append(f"Anti-Piso: VENTA bloqueada en suelo del rango 6h ({range_pos:.1f}%).")
-        if action == "BUY" and range_pos > (88.0 if gold_trend_cont else 75.0):
+        if action == "BUY" and range_pos > max_b_gate:
             veto_reasons.append(f"Anti-Techo: COMPRA bloqueada en techo del rango 6h ({range_pos:.1f}%).")
         if action in ("BUY", "SELL") and eff_adx < 18.0 and nearest_r is not None and nearest_r < 1.65:
             veto_reasons.append(f"Muro cercano en rango lateral (ADX {eff_adx:.1f} < 18, imán a {nearest_r:.2f}R < 1.65R).")
@@ -153,10 +159,17 @@ class HFTCommittee:
         )
         opposing_wall_r = entry_plan.get("opposing_wall_r")
         opposing_wall_label = entry_plan.get("opposing_wall_label") or "Muro M5/M15"
+        allow_v3_ema_cross = (
+            strat_ver == "v3"
+            and setup_nm == "V3_VWAP_ZSCORE_SNAPBACK"
+            and opposing_wall_label == "EMA21 M5"
+            and eff_adx < 25.0
+        )
         if (
             action in ("BUY", "SELL")
             and entry_plan.get("success")
             and (not m5_aligned)
+            and (not allow_v3_ema_cross)
             and opposing_wall_r is not None
             and 0.35 <= float(opposing_wall_r) < 1.75
         ):
