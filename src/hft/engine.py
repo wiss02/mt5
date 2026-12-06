@@ -638,7 +638,7 @@ class NexusHFTEngine:
             )
         if not order_res.get("success"):
             err = order_res.get("error", "Error enviando orden HFT a MT5.")
-            self._push_event("ERROR", f"{broker_sym} {action} falló: {err}", symbol=canon_symbol)
+            self._push_event("ERROR", f"{broker_symbol} {action} falló: {err}", symbol=canon_symbol)
             return {"success": False, "error": err}
 
         ticket = int(order_res["ticket"])
@@ -649,7 +649,7 @@ class NexusHFTEngine:
         self.trade_manager.register_position(
             ticket=ticket,
             account_login=login,
-            symbol=broker_sym,
+            symbol=broker_symbol,
             pos_type=action,
             price_open=float(order_res.get("price", entry_plan["entry_price"])),
             sl=sl,
@@ -666,7 +666,7 @@ class NexusHFTEngine:
                 account_login=login,
                 account_mode=acct_mode,
                 currency=acct_ccy,
-                symbol=broker_sym,
+                symbol=broker_symbol,
                 action=action,
                 volume=float(order_res.get("volume", lot)),
                 entry_price=float(order_res.get("price", entry_plan["entry_price"])),
@@ -688,7 +688,7 @@ class NexusHFTEngine:
         self._entry_cooldowns[cd_key] = time.monotonic() + cd_sec
 
         msg = (
-            f"⚡ [HFT EJECUTADO #{ticket}] {broker_sym} {action} {order_res.get('volume', lot)} lotes "
+            f"⚡ [HFT EJECUTADO #{ticket}] {broker_symbol} {action} {order_res.get('volume', lot)} lotes "
             f"(<= {self.risk_pct:.2f}%) | SL {sl} | 1:2 {entry_plan.get('target_1_to_2')} | TP {tp} ({entry_plan.get('trade_style')})."
         )
         self._push_event("EXECUTION", msg, symbol=canon_symbol)
@@ -709,7 +709,7 @@ class NexusHFTEngine:
         return {
             "success": True,
             "ticket": ticket,
-            "symbol": broker_sym,
+            "symbol": broker_symbol,
             "action": action,
             "volume": order_res.get("volume", lot),
             "entry_price": order_res.get("price", entry_plan["entry_price"]),

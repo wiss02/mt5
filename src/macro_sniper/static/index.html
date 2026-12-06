@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="es" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexus Gold Macro Sniper · Lead-Lag DXY + US10Y + VIX</title>
+  <link rel="stylesheet" href="/assets/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/assets/vendor/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="/assets/sniper.css">
+  <script defer src="/assets/vendor/bootstrap.bundle.min.js"></script>
+  <script defer src="/assets/plotly.js"></script>
+  <script defer src="/assets/sniper.js"></script>
+</head>
+<body>
+  <header class="sniper-topbar">
+    <div class="d-flex align-items-center gap-3">
+      <div class="sniper-badge"><i class="bi bi-crosshair2"></i></div>
+      <div>
+        <div class="fw-bold fs-5 lh-1">
+          Nexus Gold Macro Sniper
+          <span class="badge bg-emerald text-dark ms-1">LEAD-LAG · DXY + US10Y &rarr; XAUUSD</span>
+        </div>
+        <small class="text-secondary">Canasta ICE Sintética MT5 + Bonos US10Y + VIX · Magic #998910 · Riesgo &le; 2.0%</small>
+      </div>
+    </div>
+
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span id="conn-pill" class="pill pill-off">
+        <span class="dot"></span>
+        <span id="conn-label">Sin conexión MT5</span>
+      </span>
+      <span id="telemetry-pill" class="pill pill-emerald">Radar 2.0s · 0 ms</span>
+
+      <div class="btn-group btn-group-sm">
+        <button id="btn-demo" type="button" class="btn btn-outline-success">DEMO (USD)</button>
+        <button id="btn-real" type="button" class="btn btn-outline-danger">REAL (USC)</button>
+      </div>
+
+      <select id="profile-select" class="form-select form-select-sm w-auto" title="Sensibilidad del Francotirador Lead-Lag">
+        <option value="conservative">Perfil Conservador (&ge; 1.30&sigma;)</option>
+        <option value="balanced" selected>Perfil Balanceado (&ge; 1.05&sigma;)</option>
+        <option value="aggressive">Perfil Agresivo (&ge; 0.85&sigma;)</option>
+      </select>
+
+      <select id="risk-select" class="form-select form-select-sm w-auto" title="Riesgo determinista máximo 2.0%">
+        <option value="0.5">Riesgo 0.5%</option>
+        <option value="1.0">Riesgo 1.0%</option>
+        <option value="1.5">Riesgo 1.5%</option>
+        <option value="2.0" selected>Riesgo 2.0%</option>
+      </select>
+
+      <button id="btn-auto" type="button" class="btn btn-sm btn-outline-warning">
+        <i class="bi bi-crosshair"></i> <span id="auto-label">Piloto Macro: PAUSA</span>
+      </button>
+      <button id="btn-scan" type="button" class="btn btn-sm btn-outline-info">
+        <i class="bi bi-broadcast"></i> Escanear Lead-Lag
+      </button>
+      <button id="btn-close-all" type="button" class="btn btn-sm btn-danger">
+        <i class="bi bi-octagon-fill"></i> Cierre Emergencia
+      </button>
+    </div>
+  </header>
+
+  <main class="container-fluid py-3">
+    <div id="alert-banner" class="alert alert-info py-2 px-3 mb-3 d-none" role="status"></div>
+
+    <!-- Fila 1: KPIs de Cuenta + Estado de Divergencia -->
+    <section class="row row-cols-2 row-cols-lg-4 g-2 mb-3">
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Balance / Cuenta</div>
+          <div id="kpi-balance" class="kpi-val">—</div>
+          <div id="kpi-mode" class="kpi-sub">Esperando MT5</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Equity &amp; Flotante</div>
+          <div id="kpi-equity" class="kpi-val">—</div>
+          <div id="kpi-profit" class="kpi-sub">Flotante: 0.00</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Brecha Lead-Lag (&sigma;)</div>
+          <div id="kpi-gap" class="kpi-val text-warning">0.00&sigma;</div>
+          <div id="kpi-div-state" class="kpi-sub">NEUTRAL_EQUILIBRIUM</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Presión Macro Justa (Oro)</div>
+          <div id="kpi-pressure" class="kpi-val">0.0 / 100</div>
+          <div id="kpi-verdict" class="kpi-sub">Veredicto: HOLD</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Fila 2: Sensores Cruzados DXY + US10Y + VIX + Estructura -->
+    <section class="row row-cols-2 row-cols-md-3 row-cols-xl-6 g-2 mb-3">
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">DXY Sintético MT5</div>
+          <div id="m-dxy-z" class="kpi-val fs-5">—</div>
+          <div id="m-dxy-src" class="kpi-sub">Fuente: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Pulso Tasas (USDJPY/10Y)</div>
+          <div id="m-yield-z" class="kpi-val fs-5">—</div>
+          <div id="m-us10y" class="kpi-sub">US10Y: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">VIX Refugio Seguro</div>
+          <div id="m-vix" class="kpi-val fs-5">—</div>
+          <div id="m-vix-reg" class="kpi-sub">Régimen: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Impulso Oro Z(3m/5m)</div>
+          <div id="m-gold-z" class="kpi-val fs-5">—</div>
+          <div id="m-gold-px" class="kpi-sub">XAUUSD: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Setup Francotirador</div>
+          <div id="m-setup" class="kpi-val fs-6 text-emerald">—</div>
+          <div id="m-sltp" class="kpi-sub">SL / TP: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Trayectoria Precio A &rarr; B</div>
+          <div id="m-ab" class="kpi-val fs-6">—</div>
+          <div id="m-magnet" class="kpi-sub">Imán: —</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Narrativa Ejecutiva Lead-Lag -->
+    <div id="narrative-bar" class="narrative-bar mb-3">
+      🎯 Esperando conexión a MetaTrader 5 para calcular la canasta DXY Sintética ICE y la brecha Lead-Lag frente al Oro.
+    </div>
+
+    <!-- Panel Principal: Gráficos Duales + Comité Macro / Ejecución -->
+    <div class="row g-3">
+      <div class="col-12 col-xl-8">
+        <div class="panel-card mb-3">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <div class="fw-semibold"><i class="bi bi-graph-up-arrow text-warning me-1"></i> XAUUSD · Geometría Táctica Francotirador</div>
+            <div id="tf-group" class="btn-group btn-group-sm">
+              <button type="button" data-tf="M1" class="btn btn-outline-secondary">M1</button>
+              <button type="button" data-tf="M5" class="btn btn-emerald active">M5</button>
+              <button type="button" data-tf="M15" class="btn btn-outline-secondary">M15</button>
+              <button type="button" data-tf="H1" class="btn btn-outline-secondary">H1</button>
+            </div>
+          </div>
+          <div id="price-chart" style="height: 310px;"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <div class="fw-semibold"><i class="bi bi-activity text-emerald me-1"></i> Radar Lead-Lag en Vivo: Impulso Real Oro vs Valor Justo Macro (DXY + US10Y)</div>
+            <small class="text-secondary">Cuando la línea verde (Macro) despega antes que la dorada (Oro), nace el disparo</small>
+          </div>
+          <div id="leadlag-chart" style="height: 220px;"></div>
+        </div>
+      </div>
+
+      <div class="col-12 col-xl-4">
+        <!-- Disparo Manual / Táctico -->
+        <div class="panel-card mb-3">
+          <div class="fw-semibold mb-2"><i class="bi bi-lightning-fill text-warning me-1"></i> Consola de Disparo Francotirador (&le; 2.0%)</div>
+          <div class="d-grid gap-2 d-sm-flex mb-2">
+            <button id="btn-buy" type="button" class="btn btn-success flex-fill fw-semibold">BUY ORO</button>
+            <button id="btn-auto-fire" type="button" class="btn btn-warning text-dark flex-fill fw-semibold">DISPARO AUTO</button>
+            <button id="btn-sell" type="button" class="btn btn-danger flex-fill fw-semibold">SELL ORO</button>
+          </div>
+          <div id="positions-box" class="small text-secondary">Sin posiciones abiertas en Oro.</div>
+        </div>
+
+        <!-- Comité Macro de 5 Nodos -->
+        <div class="panel-card mb-3">
+          <div class="fw-semibold mb-2"><i class="bi bi-diagram-3-fill text-emerald me-1"></i> Comité Macro Lead-Lag (5 Nodos)</div>
+          <div id="debate-box" class="scroll-box">
+            <div class="text-secondary small">Esperando primer escaneo Lead-Lag…</div>
+          </div>
+        </div>
+
+        <!-- Sala de Chat & Eventos -->
+        <div class="panel-card">
+          <div class="fw-semibold mb-2"><i class="bi bi-chat-dots-fill text-info me-1"></i> Sala de Mando Francotirador Macro</div>
+          <div id="chat-box" class="scroll-box mb-2" style="max-height: 150px;"></div>
+          <form id="chat-form" class="d-flex gap-2">
+            <input id="chat-input" type="text" class="form-control form-control-sm" placeholder="Pregunta por DXY, US10Y, VIX o XAUUSD…">
+            <button type="submit" class="btn btn-sm btn-emerald">Enviar</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
