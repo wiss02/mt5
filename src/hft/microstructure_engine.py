@@ -1,0 +1,1224 @@
+"""
+Motor Cuantitativo HFT de Flujo de Órdenes (Tick Order Flow), Mapa de Micro-Liquidez
+Precio A -> Precio B (VWAP, Micro-POC, Micro-FVG, Equal Highs/Lows, Barridos M1/M5)
+y Arquitecto de Entradas Quirúrgicas SL/TP al <= 2.0% de riesgo.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+from datetime import datetime
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+import ta
+
+from src.core.mt5_connector import get_pip_size
+from src.core.risk_calculator import RiskCalculator
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        num = float(val)
+        return num if math.isfinite(num) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_epoch_sec(ts_val: Any) -> int:
+    if isinstance(ts_val, (int, float)):
+        return int(ts_val)
+    if isinstance(ts_val, datetime):
+        return int(ts_val.timestamp())
+    return int(time.time())
+
+
+def is_gold_symbol(symbol: str) -> bool:
+    """Devuelve True únicamente para Oro institucional (XAUUSD, XAUUSD.sc, XAUUSDm, GOLD)."""
+    s = (symbol or "").strip().upper()
+    if not s:
+        return False
+    for suf in (".SC", ".R", ".M", ".PRO", ".ECN", "+"):
+        if len(s) > 4 and s.endswith(suf):
+            s = s[: -len(suf)]
+            break
+    if len(s) > 6 and s.endswith("M"):
+        s = s[:-1]
+    return s.startswith("XAU") or s == "GOLD"
+
+
+class TickOrderFlowAnalyzer:
+    """
+    Analiza la cinta de ticks en tiempo real para medir velocidad institucional,
+    presión agresora (Tick Delta %), absorción en extremos y anomalías de spread.
+    """
+
+    def __init__(self, maxlen: int = 400):
+        self.maxlen = maxlen
+        self._buffers: Dict[str, Deque[Dict[str, Any]]] = {}
+        self._seen_keys: Dict[str, Deque[Tuple[int, float, float]]] = {}
+        self._pulse_deltas: Dict[str, Deque[float]] = {}
+
+    def _ensure_buf(self, key: str) -> Tuple[Deque[Dict[str, Any]], Deque[Tuple[int, float, float]]]:
+        if key not in self._buffers:
+            self._buffers[key] = deque(maxlen=self.maxlen)
+            self._seen_keys[key] = deque(maxlen=self.maxlen)
+            self._pulse_deltas[key] = deque(maxlen=5)
+        return self._buffers[key], self._seen_keys[key]
+
+    @staticmethod
+    def _segment_delta(ticks_seg: List[Dict[str, Any]]) -> Optional[float]:
+        if len(ticks_seg) < 2:
+            return None
+        buy_f = 0.0
+        sell_f = 0.0
+        n = len(ticks_seg)
+        for idx in range(1, n):
+            prev = ticks_seg[idx - 1]
+            curr = ticks_seg[idx]
+            weight = (0.65 + 0.85 * (idx / max(1, n - 1))) * min(5.0, max(1.0, curr["volume"]))
+            d_mid = curr["mid"] - prev["mid"]
+            d_ask = curr["ask"] - prev["ask"]
+            d_bid = curr["bid"] - prev["bid"]
+            flags = curr.get("flags", 0)
+            if d_mid > 0 or (abs(d_mid) < 1e-12 and d_ask > 0 and d_bid >= 0):
+                buy_f += weight
+            elif d_mid < 0 or (abs(d_mid) < 1e-12 and d_bid < 0 and d_ask <= 0):
+                sell_f += weight
+            elif flags & 32 and not (flags & 64):
+                buy_f += weight * 0.5
+            elif flags & 64 and not (flags & 32):
+                sell_f += weight * 0.5
+        tot = buy_f + sell_f
+        if tot <= 0:
+            return 0.0
+        return round(((buy_f - sell_f) / tot) * 100.0, 1)
+
+    def ingest_ticks(
+        self,
+        symbol: str,
+        live_tick: Optional[Dict[str, Any]],
+        recent_ticks: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        key = (symbol or "UNKNOWN").upper()
+        buf, seen = self._ensure_buf(key)
+        seen_set = set(seen)
+
+        candidates: List[Dict[str, Any]] = []
+        if recent_ticks:
+            candidates.extend(recent_ticks)
+        if live_tick and _safe_float(live_tick.get("bid")) > 0 and _safe_float(live_tick.get("ask")) >= _safe_float(live_tick.get("bid")):
+            t_sec = _to_epoch_sec(live_tick.get("time"))
+            t_msc = int(live_tick.get("time_msc") or (t_sec * 1000))
+            candidates.append({
+                "time": t_sec,
+                "time_msc": t_msc,
+                "bid": float(live_tick["bid"]),
+                "ask": float(live_tick["ask"]),
+                "volume": _safe_float(live_tick.get("volume"), 1.0) or 1.0,
+                "flags": int(live_tick.get("flags", 0) or 0),
+            })
+
+        for row in candidates:
+            bid = _safe_float(row.get("bid"))
+            ask = _safe_float(row.get("ask"))
+            if bid <= 0 or ask < bid:
+                continue
+            t_sec = _to_epoch_sec(row.get("time"))
+            t_msc = int(row.get("time_msc") or (t_sec * 1000))
+            sig = (t_msc, round(bid, 8), round(ask, 8))
+            if sig in seen_set:
+                continue
+            seen_set.add(sig)
+            seen.append(sig)
+            buf.append({
+                "time": t_sec,
+                "time_msc": t_msc,
+                "bid": bid,
+                "ask": ask,
+                "mid": (bid + ask) * 0.5,
+                "spread": ask - bid,
+                "volume": max(1.0, _safe_float(row.get("volume"), 1.0)),
+                "flags": int(row.get("flags", 0) or 0),
+            })
+
+        return list(buf)
+
+    def analyze_ticks(
+        self,
+        symbol: str,
+        live_tick: Dict[str, Any],
+        recent_ticks: Optional[List[Dict[str, Any]]] = None,
+        df_m1: Optional[pd.DataFrame] = None,
+    ) -> Dict[str, Any]:
+        ticks = self.ingest_ticks(symbol, live_tick, recent_ticks=recent_ticks)
+        digits = int(live_tick.get("digits", 5) or 5)
+        point = _safe_float(live_tick.get("point"), 0.00001) or 0.00001
+        pip_sz = _safe_float(live_tick.get("pip_size")) or get_pip_size(symbol, digits, point)
+        curr_bid = _safe_float(live_tick.get("bid"))
+        curr_ask = _safe_float(live_tick.get("ask"))
+        curr_spread_pips = max(0.0, (curr_ask - curr_bid) / pip_sz) if pip_sz > 0 else 0.0
+
+        if not ticks:
+            return {
+                "symbol": symbol,
+                "sample_count": 0,
+                "ticks_per_sec": 0.0,
+                "baseline_ticks_per_sec": 0.0,
+                "velocity_ratio": 0.0,
+                "tick_delta_pct": 0.0,
+                "buy_pressure_pct": 50.0,
+                "sell_pressure_pct": 50.0,
+                "absorption_state": "DEAD_TAPE",
+                "current_spread_pips": round(curr_spread_pips, 2),
+                "median_spread_pips": round(curr_spread_pips, 2),
+                "spread_spike_ratio": 1.0,
+                "sustained_bull_pulses": 0,
+                "sustained_bear_pulses": 0,
+                "sustained_delta_pct": 0.0,
+                "summary_es": "Sin ticks suficientes en la cinta actual.",
+            }
+
+        last_t = ticks[-1]["time"]
+        win_10 = [t for t in ticks if (last_t - t["time"]) <= 10]
+        win_60 = [t for t in ticks if (last_t - t["time"]) <= 60]
+
+        span_10 = max(1.0, float(max(1, ticks[-1]["time"] - win_10[0]["time"]))) if win_10 else 10.0
+        span_60 = max(10.0, float(max(10, ticks[-1]["time"] - win_60[0]["time"]))) if win_60 else 60.0
+
+        ticks_per_sec = len(win_10) / min(10.0, max(1.0, span_10)) if len(win_10) > 1 else 0.1
+        baseline_tps = len(win_60) / min(60.0, max(10.0, span_60)) if len(win_60) > 2 else ticks_per_sec
+
+        # Respaldo con densidad real de tick_volume de M1 si el buffer acaba de arrancar
+        if len(ticks) < 8 and df_m1 is not None and len(df_m1) >= 5 and "volume" in df_m1.columns:
+            last_vol = _safe_float(df_m1["volume"].iloc[-1], 0.0)
+            avg_vol = _safe_float(df_m1["volume"].iloc[-15:-1].mean(), last_vol) if len(df_m1) >= 15 else last_vol
+            if last_vol > 0:
+                ticks_per_sec = max(ticks_per_sec, last_vol / 60.0)
+            if avg_vol > 0:
+                baseline_tps = max(baseline_tps, avg_vol / 60.0)
+
+        velocity_ratio = round(ticks_per_sec / max(baseline_tps, 0.20), 2)
+
+        # Cálculo exponencial del Tick Delta en los últimos 80 ticks
+        recent = ticks[-80:]
+        buy_flow = 0.0
+        sell_flow = 0.0
+        n = len(recent)
+        for idx in range(1, n):
+            prev = recent[idx - 1]
+            curr = recent[idx]
+            weight = (0.65 + 0.85 * (idx / max(1, n - 1))) * min(5.0, max(1.0, curr["volume"]))
+            d_mid = curr["mid"] - prev["mid"]
+            d_ask = curr["ask"] - prev["ask"]
+            d_bid = curr["bid"] - prev["bid"]
+            flags = curr.get("flags", 0)
+            if d_mid > 0 or (abs(d_mid) < 1e-12 and d_ask > 0 and d_bid >= 0):
+                buy_flow += weight
+            elif d_mid < 0 or (abs(d_mid) < 1e-12 and d_bid < 0 and d_ask <= 0):
+                sell_flow += weight
+            elif flags & 32 and not (flags & 64):
+                buy_flow += weight * 0.5
+            elif flags & 64 and not (flags & 32):
+                sell_flow += weight * 0.5
+
+        total_flow = buy_flow + sell_flow
+        if total_flow <= 0 and df_m1 is not None and len(df_m1) >= 3:
+            for j in range(-3, 0):
+                row = df_m1.iloc[j]
+                rng = max(_safe_float(row["high"]) - _safe_float(row["low"]), point)
+                body = _safe_float(row["close"]) - _safe_float(row["open"])
+                if body >= 0:
+                    buy_flow += abs(body) / rng
+                else:
+                    sell_flow += abs(body) / rng
+            total_flow = buy_flow + sell_flow
+
+        if total_flow > 0:
+            buy_pct = round((buy_flow / total_flow) * 100.0, 1)
+            sell_pct = round(100.0 - buy_pct, 1)
+        else:
+            buy_pct = 50.0
+            sell_pct = 50.0
+        tick_delta_pct = round(buy_pct - sell_pct, 1)
+
+        # Persistencia Anti-Chispazo en 3 sub-ventanas consecutivas + historial de pulsos
+        sym_key = (symbol or "UNKNOWN").upper()
+        pulse_hist = self._pulse_deltas.setdefault(sym_key, deque(maxlen=5))
+        pulse_hist.append(tick_delta_pct)
+
+        sub_deltas: List[float] = []
+        if len(recent) >= 6:
+            step = max(2, len(recent) // 3)
+            for s_idx in (0, step, step * 2):
+                seg = recent[s_idx : s_idx + step] if s_idx < step * 2 else recent[s_idx:]
+                sd = self._segment_delta(seg)
+                if sd is not None:
+                    sub_deltas.append(sd)
+
+        if len(pulse_hist) >= 3:
+            last3 = list(pulse_hist)[-3:]
+            sustained_bull_pulses = sum(1 for d in last3 if d >= 8.0)
+            sustained_bear_pulses = sum(1 for d in last3 if d <= -8.0)
+            sustained_delta_pct = round(sum(last3) / len(last3), 1)
+        elif sub_deltas:
+            sustained_bull_pulses = sum(1 for d in sub_deltas if d >= 6.0)
+            sustained_bear_pulses = sum(1 for d in sub_deltas if d <= -6.0)
+            sustained_delta_pct = round(sum(sub_deltas) / len(sub_deltas), 1)
+        else:
+            sustained_bull_pulses = 1 if tick_delta_pct >= 12.0 else 0
+            sustained_bear_pulses = 1 if tick_delta_pct <= -12.0 else 0
+            sustained_delta_pct = tick_delta_pct
+
+        # Mediana de spread para detectar aperturas anormales
+        spreads_pips = [max(0.0, t["spread"] / pip_sz) for t in recent if pip_sz > 0]
+        median_spread_pips = float(np.median(spreads_pips)) if spreads_pips else curr_spread_pips
+        spread_spike_ratio = round(curr_spread_pips / max(median_spread_pips, 0.10), 2)
+
+        # Detección de Absorción vs Ignición combinando cinta + última vela M1
+        absorption_state = "NEUTRAL"
+        lower_wick_abs = False
+        upper_wick_abs = False
+        if df_m1 is not None and len(df_m1) >= 4:
+            last_bar = df_m1.iloc[-1]
+            hi = _safe_float(last_bar["high"])
+            lo = _safe_float(last_bar["low"])
+            op = _safe_float(last_bar["open"])
+            cl = _safe_float(last_bar["close"])
+            rng = max(hi - lo, point)
+            lower_wick = min(op, cl) - lo
+            upper_wick = hi - max(op, cl)
+            lower_wick_abs = (lower_wick / rng) >= 0.42
+            upper_wick_abs = (upper_wick / rng) >= 0.42
+
+        if velocity_ratio < 0.40 and ticks_per_sec < 0.35 and len(ticks) >= 12:
+            absorption_state = "DEAD_TAPE"
+        elif lower_wick_abs and tick_delta_pct >= 18.0 and velocity_ratio >= 1.05:
+            absorption_state = "BULLISH_ABSORPTION"
+        elif upper_wick_abs and tick_delta_pct <= -18.0 and velocity_ratio >= 1.05:
+            absorption_state = "BEARISH_ABSORPTION"
+        elif velocity_ratio >= 1.30 and tick_delta_pct >= 24.0:
+            absorption_state = "BULLISH_IGNITION"
+        elif velocity_ratio >= 1.30 and tick_delta_pct <= -24.0:
+            absorption_state = "BEARISH_IGNITION"
+        elif tick_delta_pct >= 16.0:
+            absorption_state = "BULLISH_FLOW"
+        elif tick_delta_pct <= -16.0:
+            absorption_state = "BEARISH_FLOW"
+
+        state_es_map = {
+            "BULLISH_ABSORPTION": "Absorción compradora institucional en suelo M1",
+            "BEARISH_ABSORPTION": "Absorción vendedora institucional en techo M1",
+            "BULLISH_IGNITION": "Ignición alcista de cinta con alta velocidad",
+            "BEARISH_IGNITION": "Ignición bajista de cinta con alta velocidad",
+            "BULLISH_FLOW": "Presión neta compradora en la cinta",
+            "BEARISH_FLOW": "Presión neta vendedora en la cinta",
+            "DEAD_TAPE": "Cinta lenta / baja actividad de ticks",
+            "NEUTRAL": "Flujo equilibrado sin desequilibrio dominante",
+        }
+
+        return {
+            "symbol": symbol,
+            "sample_count": len(ticks),
+            "ticks_per_sec": round(ticks_per_sec, 2),
+            "baseline_ticks_per_sec": round(baseline_tps, 2),
+            "velocity_ratio": velocity_ratio,
+            "tick_delta_pct": tick_delta_pct,
+            "buy_pressure_pct": buy_pct,
+            "sell_pressure_pct": sell_pct,
+            "absorption_state": absorption_state,
+            "current_spread_pips": round(curr_spread_pips, 2),
+            "median_spread_pips": round(median_spread_pips, 2),
+            "spread_spike_ratio": spread_spike_ratio,
+            "sustained_bull_pulses": sustained_bull_pulses,
+            "sustained_bear_pulses": sustained_bear_pulses,
+            "sustained_delta_pct": sustained_delta_pct,
+            "summary_es": state_es_map.get(absorption_state, "Flujo equilibrado"),
+        }
+
+
+class MicroLiquidityMapper:
+    """
+    Construye el mapa institucional de microestructura (Ticks + M1 + M5 + M15 + H1),
+    calculando VWAP, Micro-POC, Macro-POC, PDH/PDL, FVG, Equal Highs/Lows,
+    barridos de liquidez y el vector exacto Precio A -> Precio B.
+    """
+
+    def __init__(self, m15_ttl_sec: float = 10.0, h1_ttl_sec: float = 30.0):
+        self.m15_ttl_sec = m15_ttl_sec
+        self.h1_ttl_sec = h1_ttl_sec
+        self._frame_cache: Dict[Tuple[int, str, str], Tuple[float, pd.DataFrame]] = {}
+
+    def _get_cached_ohlcv(
+        self,
+        connector: Any,
+        symbol: str,
+        timeframe: str,
+        count: int,
+        ttl_sec: float,
+        account_login: int = 0,
+    ) -> Optional[pd.DataFrame]:
+        key = (int(account_login or 0), symbol.upper(), timeframe.upper())
+        now = time.monotonic()
+        cached = self._frame_cache.get(key)
+        if cached and (now - cached[0]) < ttl_sec:
+            return cached[1]
+        df = connector.get_ohlcv(symbol, timeframe=timeframe, count=count)
+        if df is not None and len(df) > 0:
+            self._frame_cache[key] = (now, df)
+        return df
+
+    @staticmethod
+    def _volume_poc(df: pd.DataFrame, bins_count: int = 21, lookback: int = 60) -> Optional[float]:
+        if df is None or len(df) < 10:
+            return None
+        sub = df.tail(lookback)
+        low = sub["low"].astype(float)
+        high = sub["high"].astype(float)
+        close = sub["close"].astype(float)
+        vol_col = "volume" if "volume" in sub.columns else ("tick_volume" if "tick_volume" in sub.columns else None)
+        weights = sub[vol_col].astype(float).clip(lower=1.0).values if vol_col else np.ones(len(sub))
+        p_min = float(low.min())
+        p_max = float(high.max())
+        if not (math.isfinite(p_min) and math.isfinite(p_max) and p_max > p_min):
+            return float(close.iloc[-1])
+        typical = ((high + low + close) / 3.0).values
+        edges = np.linspace(p_min, p_max, bins_count + 1)
+        hist, bin_edges = np.histogram(typical, bins=edges, weights=weights)
+        idx = int(np.argmax(hist))
+        return float((bin_edges[idx] + bin_edges[idx + 1]) * 0.5)
+
+    @staticmethod
+    def _detect_fvgs(df: pd.DataFrame, digits: int, timeframe_label: str) -> List[Dict[str, Any]]:
+        if df is None or len(df) < 5:
+            return []
+        highs = df["high"].astype(float).values
+        lows = df["low"].astype(float).values
+        last_price = float(df["close"].iloc[-1])
+        fvgs: List[Dict[str, Any]] = []
+        start = max(2, len(df) - 24)
+        for i in range(start, len(df)):
+            if lows[i] > highs[i - 2]:
+                bot = round(float(highs[i - 2]), digits)
+                top = round(float(lows[i]), digits)
+                mitigated = last_price <= bot
+                if not mitigated:
+                    fvgs.append({"type": "FVG_ALCISTA", "tf": timeframe_label, "bottom": bot, "top": top, "mid": round((bot + top) * 0.5, digits)})
+            elif highs[i] < lows[i - 2]:
+                bot = round(float(highs[i]), digits)
+                top = round(float(lows[i - 2]), digits)
+                mitigated = last_price >= top
+                if not mitigated:
+                    fvgs.append({"type": "FVG_BAJISTA", "tf": timeframe_label, "bottom": bot, "top": top, "mid": round((bot + top) * 0.5, digits)})
+        return fvgs[-4:]
+
+    @staticmethod
+    def _detect_equal_levels(df_m5: pd.DataFrame, atr_m5: float, digits: int) -> Tuple[Optional[float], Optional[float]]:
+        if df_m5 is None or len(df_m5) < 16 or atr_m5 <= 0:
+            return None, None
+        tol = 0.18 * atr_m5
+        highs = df_m5["high"].astype(float).tail(30).values
+        lows = df_m5["low"].astype(float).tail(30).values
+        eq_high = None
+        eq_low = None
+        for i in range(len(highs) - 2):
+            for j in range(i + 2, len(highs)):
+                if abs(highs[i] - highs[j]) <= tol:
+                    cand = round(max(highs[i], highs[j]), digits)
+                    if eq_high is None or cand > eq_high:
+                        eq_high = cand
+        for i in range(len(lows) - 2):
+            for j in range(i + 2, len(lows)):
+                if abs(lows[i] - lows[j]) <= tol:
+                    cand = round(min(lows[i], lows[j]), digits)
+                    if eq_low is None or cand < eq_low:
+                        eq_low = cand
+        return eq_high, eq_low
+
+    def map_microstructure(
+        self,
+        connector: Any,
+        symbol: str,
+        tick: Dict[str, Any],
+        tick_flow: Optional[Dict[str, Any]] = None,
+        *,
+        preloaded_frames: Optional[Dict[str, Optional[pd.DataFrame]]] = None,
+        account_login: int = 0,
+    ) -> Dict[str, Any]:
+        frames = preloaded_frames or {}
+        df_m1 = frames.get("m1") if frames.get("m1") is not None else connector.get_ohlcv(symbol, timeframe="M1", count=120)
+        df_m5 = frames.get("m5") if frames.get("m5") is not None else connector.get_ohlcv(symbol, timeframe="M5", count=80)
+        df_m15 = frames.get("m15") if frames.get("m15") is not None else self._get_cached_ohlcv(
+            connector, symbol, "M15", 60, self.m15_ttl_sec, account_login=account_login
+        )
+        df_h1 = frames.get("h1") if frames.get("h1") is not None else self._get_cached_ohlcv(
+            connector, symbol, "H1", 60, self.h1_ttl_sec, account_login=account_login
+        )
+
+        if df_m1 is None or len(df_m1) < 35 or df_m5 is None or len(df_m5) < 25:
+            return {"success": False, "symbol": symbol, "error": f"Velas M1/M5 insuficientes para {symbol}."}
+
+        digits = int(tick.get("digits", 5) or 5)
+        point = _safe_float(tick.get("point"), 0.00001) or 0.00001
+        pip_sz = _safe_float(tick.get("pip_size")) or get_pip_size(symbol, digits, point)
+        mid_price = (_safe_float(tick.get("bid")) + _safe_float(tick.get("ask"))) * 0.5
+
+        # Indicadores M1
+        c1 = df_m1["close"].astype(float)
+        h1_s = df_m1["high"].astype(float)
+        l1_s = df_m1["low"].astype(float)
+        o1_s = df_m1["open"].astype(float)
+        v1_col = "volume" if "volume" in df_m1.columns else ("tick_volume" if "tick_volume" in df_m1.columns else None)
+        v1 = df_m1[v1_col].astype(float).clip(lower=1.0) if v1_col else pd.Series(np.ones(len(df_m1)))
+
+        ema9_m1 = float(ta.trend.ema_indicator(c1, window=9).iloc[-1])
+        ema21_m1 = float(ta.trend.ema_indicator(c1, window=21).iloc[-1])
+        ema50_m1 = float(ta.trend.ema_indicator(c1, window=50).iloc[-1]) if len(c1) >= 50 else ema21_m1
+        atr_m1 = float(ta.volatility.average_true_range(h1_s, l1_s, c1, window=14).iloc[-1])
+        rsi_m1 = float(ta.momentum.rsi(c1, window=14).iloc[-1])
+
+        # VWAP intradía M1 (últimas 90 velas)
+        vwap_win = min(90, len(df_m1))
+        typical_1 = ((h1_s.tail(vwap_win) + l1_s.tail(vwap_win) + c1.tail(vwap_win)) / 3.0)
+        vol_win = v1.tail(vwap_win)
+        vol_sum = float(vol_win.sum())
+        vwap_m1 = float((typical_1 * vol_win).sum() / vol_sum) if vol_sum > 0 else float(c1.iloc[-1])
+        vwap_var = float((((typical_1 - vwap_m1) ** 2) * vol_win).sum() / vol_sum) if vol_sum > 0 else 0.0
+        vwap_std = math.sqrt(max(0.0, vwap_var))
+
+        # Indicadores M5
+        c5 = df_m5["close"].astype(float)
+        h5_s = df_m5["high"].astype(float)
+        l5_s = df_m5["low"].astype(float)
+        ema9_m5 = float(ta.trend.ema_indicator(c5, window=9).iloc[-1])
+        ema21_m5 = float(ta.trend.ema_indicator(c5, window=21).iloc[-1])
+        ema50_m5 = float(ta.trend.ema_indicator(c5, window=50).iloc[-1]) if len(c5) >= 50 else ema21_m5
+        atr_m5 = float(ta.volatility.average_true_range(h5_s, l5_s, c5, window=14).iloc[-1])
+        rsi_m5 = float(ta.momentum.rsi(c5, window=14).iloc[-1])
+        try:
+            adx_m5 = float(ta.trend.adx(h5_s, l5_s, c5, window=14).iloc[-1])
+            if math.isnan(adx_m5):
+                adx_m5 = 20.0
+        except Exception:
+            adx_m5 = 20.0
+
+        # Indicadores M15 y Rango 6h
+        if df_m15 is not None and len(df_m15) >= 24:
+            c15 = df_m15["close"].astype(float)
+            h15_s = df_m15["high"].astype(float)
+            l15_s = df_m15["low"].astype(float)
+            ema21_m15 = float(ta.trend.ema_indicator(c15, window=21).iloc[-1])
+            ema50_m15 = float(ta.trend.ema_indicator(c15, window=50).iloc[-1]) if len(c15) >= 50 else ema21_m15
+            atr_m15 = float(ta.volatility.average_true_range(h15_s, l15_s, c15, window=14).iloc[-1])
+            try:
+                adx_m15 = float(ta.trend.adx(h15_s, l15_s, c15, window=14).iloc[-1])
+                if math.isnan(adx_m15):
+                    adx_m15 = adx_m5
+            except Exception:
+                adx_m15 = adx_m5
+            range_low_6h = float(l15_s.iloc[-24:].min())
+            range_high_6h = float(h15_s.iloc[-24:].max())
+            macro_poc = self._volume_poc(df_m15, bins_count=17, lookback=50) or ema50_m15
+        else:
+            ema21_m15 = ema21_m5
+            ema50_m15 = ema50_m5
+            atr_m15 = max(atr_m5 * 1.5, atr_m1 * 3.0)
+            adx_m15 = adx_m5
+            range_low_6h = float(l5_s.min())
+            range_high_6h = float(h5_s.max())
+            macro_poc = self._volume_poc(df_m5, bins_count=17, lookback=50) or ema50_m5
+
+        range_span = max(range_high_6h - range_low_6h, point)
+        range_pos_pct = round(max(0.0, min(100.0, ((mid_price - range_low_6h) / range_span) * 100.0)), 1)
+        dist_ema21_atr = round((mid_price - ema21_m15) / max(atr_m15, point), 2)
+
+        # Sesgo H1 y PDH/PDL
+        macro_bias = "NEUTRAL"
+        pdh = float(h5_s.max())
+        pdl = float(l5_s.min())
+        if df_h1 is not None and len(df_h1) >= 30:
+            c_h1 = df_h1["close"].astype(float)
+            ema50_h1 = float(ta.trend.ema_indicator(c_h1, window=50).iloc[-1]) if len(c_h1) >= 50 else float(c_h1.mean())
+            if float(c_h1.iloc[-1]) > ema50_h1:
+                macro_bias = "BULLISH"
+            elif float(c_h1.iloc[-1]) < ema50_h1:
+                macro_bias = "BEARISH"
+            pdh = float(df_h1["high"].astype(float).iloc[-28:-2].max())
+            pdl = float(df_h1["low"].astype(float).iloc[-28:-2].min())
+
+        micro_poc = self._volume_poc(df_m1, bins_count=21, lookback=60) or vwap_m1
+        fvgs_m1 = self._detect_fvgs(df_m1, digits, "M1")
+        fvgs_m5 = self._detect_fvgs(df_m5, digits, "M5")
+        micro_fvgs = (fvgs_m1 + fvgs_m5)[-6:]
+        eq_high, eq_low = self._detect_equal_levels(df_m5, atr_m5, digits)
+
+        # Barridos de liquidez en M1 / M5
+        micro_sweep = "NONE"
+        sweep_level = None
+        m1_prev_low = float(l1_s.iloc[-16:-2].min())
+        m1_prev_high = float(h1_s.iloc[-16:-2].max())
+        m1_rec_low = float(l1_s.iloc[-2:].min())
+        m1_rec_high = float(h1_s.iloc[-2:].max())
+        m1_last_close = float(c1.iloc[-1])
+        m1_last_open = float(o1_s.iloc[-1])
+
+        m5_prev_low = float(l5_s.iloc[-14:-2].min())
+        m5_prev_high = float(h5_s.iloc[-14:-2].max())
+        m5_rec_low = float(l5_s.iloc[-2:].min())
+        m5_rec_high = float(h5_s.iloc[-2:].max())
+        m5_last_close = float(c5.iloc[-1])
+
+        if m5_rec_low <= m5_prev_low + 0.08 * atr_m5 and m5_last_close > m5_prev_low:
+            micro_sweep = "BULLISH_SWEEP"
+            sweep_level = round(m5_rec_low, digits)
+        elif m5_rec_high >= m5_prev_high - 0.08 * atr_m5 and m5_last_close < m5_prev_high:
+            micro_sweep = "BEARISH_SWEEP"
+            sweep_level = round(m5_rec_high, digits)
+        elif m1_rec_low <= m1_prev_low + 0.08 * atr_m1 and m1_last_close > m1_prev_low and m1_last_close >= m1_last_open:
+            micro_sweep = "BULLISH_SWEEP"
+            sweep_level = round(m1_rec_low, digits)
+        elif m1_rec_high >= m1_prev_high - 0.08 * atr_m1 and m1_last_close < m1_prev_high and m1_last_close <= m1_last_open:
+            micro_sweep = "BEARISH_SWEEP"
+            sweep_level = round(m1_rec_high, digits)
+
+        # Tendencia micro M1 / M5
+        m1_fan_bull = ema9_m1 > ema21_m1 > ema50_m1
+        m1_fan_bear = ema9_m1 < ema21_m1 < ema50_m1
+        m5_fan_bull = ema9_m5 > ema21_m5 > ema50_m5
+        m5_fan_bear = ema9_m5 < ema21_m5 < ema50_m5
+        m5_trend = "BULLISH" if (m5_fan_bull or (m5_last_close > ema21_m5 and ema9_m5 > ema21_m5)) else (
+            "BEARISH" if (m5_fan_bear or (m5_last_close < ema21_m5 and ema9_m5 < ema21_m5)) else "NEUTRAL"
+        )
+
+        # Ruptura y retesteo M1/M5 + anatomía de la última vela M1 cerrada (Anti-Cuchillo)
+        m1_break_bull = m1_last_close > m1_prev_high and float(c1.iloc[-2]) <= m1_prev_high
+        m1_break_bear = m1_last_close < m1_prev_low and float(c1.iloc[-2]) >= m1_prev_low
+        m1_closed_bull = float(c1.iloc[-2]) > float(o1_s.iloc[-2])
+        m1_closed_bear = float(c1.iloc[-2]) < float(o1_s.iloc[-2])
+        m1_reclaimed_prev_high = float(c1.iloc[-2]) > float(h1_s.iloc[-3])
+        m1_lost_prev_low = float(c1.iloc[-2]) < float(l1_s.iloc[-3])
+
+        # Construcción de imanes de liquidez encima y debajo del precio actual
+        swing_high_m5 = float(h5_s.iloc[-12:].max())
+        swing_low_m5 = float(l5_s.iloc[-12:].min())
+        swing_high_m1 = float(h1_s.iloc[-12:].max())
+        swing_low_m1 = float(l1_s.iloc[-12:].min())
+
+        upper_candidates: List[Tuple[float, str]] = []
+        lower_candidates: List[Tuple[float, str]] = []
+        raw_magnets = [
+            (vwap_m1, "VWAP M1"),
+            (micro_poc, "Micro-POC M1"),
+            (macro_poc, "Macro-POC M15"),
+            (swing_high_m5, "Swing High M5"),
+            (swing_low_m5, "Swing Low M5"),
+            (pdh, "PDH (Máximo Previo)"),
+            (pdl, "PDL (Mínimo Previo)"),
+        ]
+        if eq_high:
+            raw_magnets.append((eq_high, "Equal Highs M5"))
+        if eq_low:
+            raw_magnets.append((eq_low, "Equal Lows M5"))
+        for fvg in micro_fvgs:
+            raw_magnets.append((float(fvg["mid"]), f"{fvg['type']} {fvg['tf']}"))
+
+        min_mag_gap = max(0.8 * atr_m1, 2.0 * pip_sz)
+        for lvl, lbl in raw_magnets:
+            if not math.isfinite(lvl) or lvl <= 0:
+                continue
+            if lvl > mid_price + min_mag_gap:
+                upper_candidates.append((lvl, lbl))
+            elif lvl < mid_price - min_mag_gap:
+                lower_candidates.append((lvl, lbl))
+
+        upper_candidates.sort(key=lambda x: x[0])
+        lower_candidates.sort(key=lambda x: x[0], reverse=True)
+
+        delta = _safe_float((tick_flow or {}).get("tick_delta_pct"), 0.0)
+        flow_score = 0
+        if micro_sweep == "BULLISH_SWEEP":
+            flow_score += 2
+        elif micro_sweep == "BEARISH_SWEEP":
+            flow_score -= 2
+        if m1_fan_bull or m5_trend == "BULLISH":
+            flow_score += 1
+        elif m1_fan_bear or m5_trend == "BEARISH":
+            flow_score -= 1
+        if delta >= 18.0:
+            flow_score += 1
+        elif delta <= -18.0:
+            flow_score -= 1
+
+        if RiskCalculator.is_oil_symbol(symbol):
+            flow_bias = "BEARISH" if flow_score <= 0 or m5_trend != "BULLISH" else "NEUTRAL"
+        elif flow_score > 0:
+            flow_bias = "BULLISH"
+        elif flow_score < 0:
+            flow_bias = "BEARISH"
+        else:
+            flow_bias = m5_trend
+
+        if flow_bias == "BULLISH":
+            price_a = round(sweep_level if (micro_sweep == "BULLISH_SWEEP" and sweep_level) else min(swing_low_m1, swing_low_m5), digits)
+            chosen_b = upper_candidates[0] if upper_candidates else (max(pdh, swing_high_m5 + 2.0 * atr_m5), "Extensión Alcista")
+        elif flow_bias == "BEARISH":
+            price_a = round(sweep_level if (micro_sweep == "BEARISH_SWEEP" and sweep_level) else max(swing_high_m1, swing_high_m5), digits)
+            chosen_b = lower_candidates[0] if lower_candidates else (min(pdl, swing_low_m5 - 2.0 * atr_m5), "Extensión Bajista")
+        else:
+            price_a = round(micro_poc, digits)
+            chosen_b = (round(vwap_m1, digits), "Equilibrio VWAP M1")
+
+        price_b = round(float(chosen_b[0]), digits)
+        magnet_label = chosen_b[1]
+        magnet_distance_pips = round(abs(price_b - mid_price) / pip_sz, 1) if pip_sz > 0 else 0.0
+
+        eff_adx = round(max(adx_m5, adx_m15), 1)
+        if eff_adx >= 28.0:
+            regime = "EXPANSION_TENDENCIAL"
+        elif eff_adx < 18.0:
+            regime = "RANGO_LATERAL"
+        else:
+            regime = "FLUJO_INTRADIA"
+
+        if flow_bias == "BULLISH":
+            narrative = (
+                f"Precio defendió soporte en {price_a} ({'barrido alcista' if micro_sweep == 'BULLISH_SWEEP' else 'base M1/M5'}) "
+                f"con destino hacia {magnet_label} en {price_b} (+{magnet_distance_pips} pips)."
+            )
+        elif flow_bias == "BEARISH":
+            narrative = (
+                f"Precio rechazó techo en {price_a} ({'barrido bajista' if micro_sweep == 'BEARISH_SWEEP' else 'oferta M1/M5'}) "
+                f"con imán bajista en {magnet_label} ({price_b}, {magnet_distance_pips} pips)."
+            )
+        else:
+            narrative = (
+                f"Equilibrio alrededor de VWAP ({round(vwap_m1, digits)}) y Micro-POC ({round(micro_poc, digits)}) "
+                f"esperando ignición de cinta."
+            )
+
+        return {
+            "success": True,
+            "symbol": symbol,
+            "digits": digits,
+            "point": point,
+            "pip_size": pip_sz,
+            "current_price": round(mid_price, digits),
+            "vwap_m1": round(vwap_m1, digits),
+            "vwap_upper_1s": round(vwap_m1 + vwap_std, digits),
+            "vwap_lower_1s": round(vwap_m1 - vwap_std, digits),
+            "micro_poc": round(micro_poc, digits),
+            "macro_poc": round(macro_poc, digits),
+            "pdh": round(pdh, digits),
+            "pdl": round(pdl, digits),
+            "equal_highs": eq_high,
+            "equal_lows": eq_low,
+            "micro_fvgs": micro_fvgs,
+            "micro_sweep": micro_sweep,
+            "sweep_level": sweep_level,
+            "m1_break_bull": m1_break_bull,
+            "m1_break_bear": m1_break_bear,
+            "m1_closed_bull": m1_closed_bull,
+            "m1_closed_bear": m1_closed_bear,
+            "m1_reclaimed_prev_high": m1_reclaimed_prev_high,
+            "m1_lost_prev_low": m1_lost_prev_low,
+            "ema9_m1": round(ema9_m1, digits),
+            "ema21_m1": round(ema21_m1, digits),
+            "ema50_m1": round(ema50_m1, digits),
+            "ema9_m5": round(ema9_m5, digits),
+            "ema21_m5": round(ema21_m5, digits),
+            "ema50_m5": round(ema50_m5, digits),
+            "ema21_m15": round(ema21_m15, digits),
+            "ema50_m15": round(ema50_m15, digits),
+            "m1_fan_bull": m1_fan_bull,
+            "m1_fan_bear": m1_fan_bear,
+            "m5_fan_bull": m5_fan_bull,
+            "m5_fan_bear": m5_fan_bear,
+            "m5_trend": m5_trend,
+            "macro_bias": macro_bias,
+            "atr_m1": round(atr_m1, digits),
+            "atr_m5": round(atr_m5, digits),
+            "atr_m15": round(atr_m15, digits),
+            "adx_m5": round(adx_m5, 1),
+            "adx_m15": round(adx_m15, 1),
+            "eff_adx": eff_adx,
+            "rsi_m1": round(rsi_m1, 1),
+            "rsi_m5": round(rsi_m5, 1),
+            "swing_high_m1": round(swing_high_m1, digits),
+            "swing_low_m1": round(swing_low_m1, digits),
+            "swing_high_m5": round(swing_high_m5, digits),
+            "swing_low_m5": round(swing_low_m5, digits),
+            "range_low_6h": round(range_low_6h, digits),
+            "range_high_6h": round(range_high_6h, digits),
+            "range_pos_pct": range_pos_pct,
+            "dist_ema21_atr": dist_ema21_atr,
+            "upper_magnets": [(round(lvl, digits), lbl) for lvl, lbl in upper_candidates[:4]],
+            "lower_magnets": [(round(lvl, digits), lbl) for lvl, lbl in lower_candidates[:4]],
+            "flow_bias": flow_bias,
+            "regime": regime,
+            "price_a": price_a,
+            "price_b": price_b,
+            "magnet_label": magnet_label,
+            "magnet_distance_pips": magnet_distance_pips,
+            "price_narrative_es": narrative,
+            "m1_last_close": round(m1_last_close, digits),
+            "m5_last_close": round(m5_last_close, digits),
+        }
+
+
+class HFTEntryArchitect:
+    """
+    Diseña entradas HFT quirúrgicas de alta precisión a partir de Order Flow + Microestructura:
+    - 3 arquetipos: SWEEP_REVERSAL_IGNITION, DISPLACEMENT_FVG_PULLBACK, MOMENTUM_BREAK_RETEST.
+    - Reglas innegociables AGENTS.md: Doble Cerradura <= 2.0%, Petróleo SOLO VENTA,
+      Anti-Piso/Anti-Techo, Oro sin veto por noticias, Cobro Directo 1:2.05 o Runner en ADX >= 28.
+    """
+
+    def __init__(self, risk_pct: float = 2.0):
+        self.risk_pct = min(2.0, max(0.25, float(risk_pct)))
+        self.risk_calculator = RiskCalculator(risk_pct=self.risk_pct, min_rr_ratio=2.0)
+
+    @staticmethod
+    def _sl_pip_bounds(symbol: str) -> Tuple[float, float]:
+        s = (symbol or "").upper()
+        if "XAU" in s or "GOLD" in s:
+            return 42.0, 105.0  # $4.20 a $10.50 en Oro: evita morir en ruido de $2-$3 manteniendo alta proximidad M1/M5
+        if any(k in s for k in ("NAS", "USTEC", "US100", "US30", "SPX", "US500")):
+            return 18.0, 48.0
+        if RiskCalculator.is_oil_symbol(s):
+            return 12.0, 30.0
+        if "BTC" in s or "ETH" in s:
+            return 140.0, 360.0
+        if "JPY" in s:
+            return 6.5, 16.0
+        return 5.5, 14.0
+
+    def _select_setup(
+        self,
+        symbol: str,
+        tick_flow: Dict[str, Any],
+        liq: Dict[str, Any],
+        forced_action: Optional[str] = None,
+    ) -> Tuple[Optional[str], str, int, List[str]]:
+        is_oil = RiskCalculator.is_oil_symbol(symbol)
+        delta = _safe_float(tick_flow.get("tick_delta_pct"), 0.0)
+        vel = _safe_float(tick_flow.get("velocity_ratio"), 0.0)
+        abs_state = str(tick_flow.get("absorption_state", "NEUTRAL"))
+        sweep = str(liq.get("micro_sweep", "NONE"))
+        m1_close = _safe_float(liq.get("m1_last_close"))
+        ema9_m1 = _safe_float(liq.get("ema9_m1"))
+        ema21_m1 = _safe_float(liq.get("ema21_m1"))
+        atr_m1 = max(_safe_float(liq.get("atr_m1")), _safe_float(liq.get("point"), 0.00001))
+        m5_trend = str(liq.get("m5_trend", "NEUTRAL"))
+        adx = _safe_float(liq.get("eff_adx"), 20.0)
+        range_pos = _safe_float(liq.get("range_pos_pct"), 50.0)
+        fvgs = liq.get("micro_fvgs", [])
+
+        reasons: List[str] = []
+
+        # Evaluar candidato BUY (prohibido en Petróleo)
+        buy_score = 0
+        buy_setup = "NO_SETUP"
+        if not is_oil and forced_action in (None, "BUY"):
+            if sweep == "BULLISH_SWEEP" and (delta >= 12.0 or abs_state in ("BULLISH_ABSORPTION", "BULLISH_IGNITION")):
+                buy_setup = "SWEEP_REVERSAL_IGNITION"
+                buy_score = 86 if vel >= 1.15 else 81
+                reasons.append("Barrido alcista M1/M5 + absorción de ticks hacia arriba")
+            elif (
+                (liq.get("m1_fan_bull") or liq.get("m5_fan_bull"))
+                and abs(m1_close - ema21_m1) <= 1.25 * atr_m1
+                and delta >= 14.0
+            ):
+                has_bull_fvg = any(f.get("type") == "FVG_ALCISTA" for f in fvgs)
+                buy_setup = "DISPLACEMENT_FVG_PULLBACK"
+                buy_score = 85 if has_bull_fvg else 81
+                reasons.append("Pullback ordenado a EMA/FVG alcista con reactivación de cinta")
+            elif (liq.get("m1_break_bull") or (m5_trend == "BULLISH" and m1_close > ema9_m1 > ema21_m1)) and vel >= 1.12 and delta >= 18.0 and adx >= 20.0:
+                buy_setup = "MOMENTUM_BREAK_RETEST"
+                buy_score = 84
+                reasons.append(f"Ruptura alcista con ignición ({vel:.2f}x velocidad, delta {delta:+.1f}%)")
+            elif (
+                m5_trend == "BULLISH"
+                and liq.get("m1_closed_bull")
+                and abs(m1_close - ema9_m1) <= 0.85 * atr_m1
+                and m1_close >= ema21_m1
+                and delta >= 10.0
+                and tick_flow.get("sustained_bull_pulses", 0) >= 1
+            ):
+                buy_setup = "VWAP_EMA9_CONTINUATION_SCALP"
+                buy_score = 84
+                reasons.append("Micro-pullback de alta proximidad sobre EMA9/21 M1 en ola alcista M5")
+            elif range_pos <= 32.0 and m1_close > ema9_m1 and delta >= 10.0:
+                buy_setup = "DISCOUNT_PREMIUM_VWAP_RECLAIM"
+                buy_score = 83
+                reasons.append("Rebote institucional desde zona Discount 6h con recuperación de EMA9 M1 y cinta compradora")
+            elif forced_action == "BUY":
+                buy_setup = "MANUAL_FORCED_SCALP"
+                buy_score = 72 if delta >= 0 else 64
+
+        # Evaluar candidato SELL
+        sell_score = 0
+        sell_setup = "NO_SETUP"
+        if forced_action in (None, "SELL"):
+            if sweep == "BEARISH_SWEEP" and (delta <= -12.0 or abs_state in ("BEARISH_ABSORPTION", "BEARISH_IGNITION")):
+                sell_setup = "SWEEP_REVERSAL_IGNITION"
+                sell_score = 86 if vel >= 1.15 else 81
+                reasons.append("Barrido bajista M1/M5 + absorción vendedora en la cinta")
+            elif (
+                (liq.get("m1_fan_bear") or liq.get("m5_fan_bear"))
+                and abs(m1_close - ema21_m1) <= 1.25 * atr_m1
+                and delta <= -14.0
+            ):
+                has_bear_fvg = any(f.get("type") == "FVG_BAJISTA" for f in fvgs)
+                sell_setup = "DISPLACEMENT_FVG_PULLBACK"
+                sell_score = 85 if has_bear_fvg else 81
+                reasons.append("Pullback a EMA/FVG bajista con presión vendedora activa")
+            elif (liq.get("m1_break_bear") or (m5_trend == "BEARISH" and m1_close < ema9_m1 < ema21_m1)) and vel >= 1.12 and delta <= -18.0 and adx >= 20.0:
+                sell_setup = "MOMENTUM_BREAK_RETEST"
+                sell_score = 84
+                reasons.append(f"Ruptura bajista con ignición ({vel:.2f}x velocidad, delta {delta:+.1f}%)")
+            elif (
+                m5_trend == "BEARISH"
+                and liq.get("m1_closed_bear")
+                and abs(m1_close - ema9_m1) <= 0.85 * atr_m1
+                and m1_close <= ema21_m1
+                and delta <= -10.0
+                and tick_flow.get("sustained_bear_pulses", 0) >= 1
+            ):
+                sell_setup = "VWAP_EMA9_CONTINUATION_SCALP"
+                sell_score = 84
+                reasons.append("Micro-pullback de alta proximidad bajo EMA9/21 M1 en ola bajista M5")
+            elif range_pos >= 68.0 and m1_close < ema9_m1 and delta <= -10.0:
+                sell_setup = "DISCOUNT_PREMIUM_VWAP_RECLAIM"
+                sell_score = 83
+                reasons.append("Rechazo institucional desde zona Premium 6h bajo EMA9 M1 con cinta vendedora")
+            elif forced_action == "SELL":
+                sell_setup = "MANUAL_FORCED_SCALP"
+                sell_score = 72 if delta <= 0 else 64
+
+        if forced_action == "BUY":
+            if is_oil:
+                return None, "OIL_BUY_BLOCKED", 0, ["🛢️ Regla Petróleo: Prohibido COMPRAR en USOIL/WTI (SOLO VENTA)."]
+            return "BUY", buy_setup, buy_score, reasons or ["Solicitud manual BUY evaluada."]
+        if forced_action == "SELL":
+            return "SELL", sell_setup, sell_score, reasons or ["Solicitud manual SELL evaluada."]
+
+        if buy_score >= sell_score and buy_score > 0:
+            return "BUY", buy_setup, buy_score, reasons
+        if sell_score > 0:
+            return "SELL", sell_setup, sell_score, reasons
+        return None, "WAIT_CONFLUENCE", 0, ["Sin gatillo de Order Flow + microestructura limpio en este pulso."]
+
+    def design_entry(
+        self,
+        symbol: str,
+        tick: Dict[str, Any],
+        tick_flow: Dict[str, Any],
+        liq: Dict[str, Any],
+        account_summary: Dict[str, Any],
+        action: Optional[str] = None,
+        risk_pct: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        if not liq.get("success"):
+            return {"success": False, "symbol": symbol, "error": liq.get("error", "Sin mapa de microestructura.")}
+
+        req_action = action.upper() if action and action.upper() in ("BUY", "SELL") else None
+        is_oil = RiskCalculator.is_oil_symbol(symbol)
+        if is_oil and req_action == "BUY":
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "OIL_BUY_BLOCKED",
+                "error": "🛢️ Regla Petróleo: Prohibido proponer o ejecutar BUY en Petróleo (SOLO VENTA).",
+            }
+
+        chosen_action, setup_name, setup_score, setup_reasons = self._select_setup(
+            symbol, tick_flow, liq, forced_action=req_action
+        )
+        if not chosen_action:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": setup_name,
+                "setup_score": 0,
+                "error": setup_reasons[0] if setup_reasons else "Sin entrada HFT válida.",
+            }
+
+        is_buy = chosen_action == "BUY"
+        digits = int(tick.get("digits", liq.get("digits", 5)) or 5)
+        point = _safe_float(tick.get("point"), _safe_float(liq.get("point"), 0.00001))
+        pip_sz = _safe_float(tick.get("pip_size")) or get_pip_size(symbol, digits, point)
+        spread_price = max(0.0, _safe_float(tick.get("ask")) - _safe_float(tick.get("bid")))
+        entry_price = _safe_float(tick.get("ask") if is_buy else tick.get("bid"))
+        if entry_price <= 0:
+            return {"success": False, "symbol": symbol, "error": "Precio de entrada inválido."}
+
+        # Filtro Anti-Piso / Anti-Techo con excepción controlada de Micro-Pullback en Ruptura Fuerte de Oro (ADX >= 26)
+        range_pos = _safe_float(liq.get("range_pos_pct"), 50.0)
+        eff_adx_pre = _safe_float(liq.get("eff_adx"), 20.0)
+        m5_tr_pre = str(liq.get("m5_trend", "NEUTRAL"))
+        atr_m1_pre = max(_safe_float(liq.get("atr_m1")), pip_sz * 2.0)
+        near_m1_ema = abs(entry_price - _safe_float(liq.get("ema21_m1"), entry_price)) <= (1.35 * atr_m1_pre)
+        gold_trend_pullback_ok = bool(
+            is_gold_symbol(symbol)
+            and req_action is None
+            and eff_adx_pre >= 26.0
+            and near_m1_ema
+            and ((is_buy and m5_tr_pre == "BULLISH") or ((not is_buy) and m5_tr_pre == "BEARISH"))
+        )
+        if not is_buy:
+            min_sell_pos = 45.0 if is_oil else (12.0 if gold_trend_pullback_ok else 35.0)
+            if range_pos < min_sell_pos:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "action": chosen_action,
+                    "setup_name": setup_name,
+                    "error": f"Filtro Anti-Piso: Prohibido VENDER en suelo de 6h ({range_pos:.1f}% < {min_sell_pos:.0f}%).",
+                }
+        else:
+            max_buy_pos = 88.0 if gold_trend_pullback_ok else 75.0
+            if range_pos > max_buy_pos:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "action": chosen_action,
+                    "setup_name": setup_name,
+                    "error": f"Filtro Anti-Techo: Prohibido COMPRAR en techo de 6h ({range_pos:.1f}% > {max_buy_pos:.0f}%).",
+                }
+
+        atr_m1 = max(_safe_float(liq.get("atr_m1")), pip_sz * 2.0)
+        atr_m5 = max(_safe_float(liq.get("atr_m5")), atr_m1 * 1.4)
+        min_pips, max_pips = self._sl_pip_bounds(symbol)
+        broker_stops_dist = max(
+            int(tick.get("trade_stops_level", 0) or 0) * point,
+            int(tick.get("trade_freeze_level", 0) or 0) * point,
+        )
+
+        sl_floor_dist = max(min_pips * pip_sz, 1.15 * atr_m1, 4.55 * spread_price, 1.5 * broker_stops_dist)
+        if is_gold_symbol(symbol):
+            sl_ceil_dist = max(sl_floor_dist, min(max_pips * pip_sz, 1.15 * atr_m5))
+        else:
+            sl_ceil_dist = max(sl_floor_dist, max_pips * pip_sz, 1.35 * atr_m5)
+        buffer = 0.25 * atr_m1 + spread_price
+
+        if is_buy:
+            struct_floor = min(_safe_float(liq.get("swing_low_m1"), entry_price), _safe_float(liq.get("swing_low_m5"), entry_price))
+            raw_dist = (entry_price - (struct_floor - buffer)) if struct_floor < entry_price else (1.4 * atr_m1)
+            sl_dist = max(sl_floor_dist, min(sl_ceil_dist, raw_dist))
+            optimal_sl = round(entry_price - sl_dist, digits)
+        else:
+            struct_ceil = max(_safe_float(liq.get("swing_high_m1"), entry_price), _safe_float(liq.get("swing_high_m5"), entry_price))
+            raw_dist = ((struct_ceil + buffer) - entry_price) if struct_ceil > entry_price else (1.4 * atr_m1)
+            sl_dist = max(sl_floor_dist, min(sl_ceil_dist, raw_dist))
+            optimal_sl = round(entry_price + sl_dist, digits)
+
+        risk_distance = max(abs(entry_price - optimal_sl), point)
+        spread_to_sl_ratio = round(spread_price / risk_distance, 3)
+        if spread_to_sl_ratio > 0.22:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": chosen_action,
+                "setup_name": setup_name,
+                "error": f"Spread excesivo respecto al SL quirúrgico ({spread_to_sl_ratio * 100:.1f}% > 22%).",
+            }
+
+        macro_bias = str(liq.get("macro_bias", "NEUTRAL"))
+        m5_trend = str(liq.get("m5_trend", "NEUTRAL"))
+        adx_m5 = _safe_float(liq.get("adx_m5"), _safe_float(liq.get("eff_adx"), 20.0))
+        is_counter_h1 = (is_buy and macro_bias == "BEARISH") or ((not is_buy) and macro_bias == "BULLISH")
+        is_counter_m5 = (is_buy and m5_trend == "BEARISH") or ((not is_buy) and m5_trend == "BULLISH")
+        m5_aligned = (is_buy and m5_trend == "BULLISH") or ((not is_buy) and m5_trend == "BEARISH")
+        is_counter_trend = bool(is_counter_h1 or is_counter_m5)
+        eff_adx = _safe_float(liq.get("eff_adx"), 20.0)
+        breakeven_trigger_r = 1.15 if is_counter_trend else 1.35
+
+        # Mejora #1: Escudo Anti-Cuchillo M5 (contra tendencia fuerte M5 >= 30 exige vela M1 cerrada + delta >= 16%)
+        delta_now = _safe_float(tick_flow.get("tick_delta_pct"), 0.0)
+        if req_action is None and is_counter_m5 and adx_m5 >= 30.0:
+            if is_buy:
+                confirmed = bool((liq.get("m1_closed_bull") or liq.get("m1_reclaimed_prev_high")) and delta_now >= 16.0)
+            else:
+                confirmed = bool((liq.get("m1_closed_bear") or liq.get("m1_lost_prev_low")) and delta_now <= -16.0)
+            if not confirmed:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "action": chosen_action,
+                    "setup_name": setup_name,
+                    "error": (
+                        f"Escudo Anti-Cuchillo M5 (ADX M5 {adx_m5:.1f} en contra): "
+                        f"falta vela M1 cerrada de giro + Tick Delta >= 16%."
+                    ),
+                }
+
+        # Mejora #2: Distancia al primer muro institucional contrario antes del 1:2
+        opposing_candidates: List[Tuple[float, str]] = []
+        wall_gap = max(0.10 * atr_m1, pip_sz)
+        for fvg in liq.get("micro_fvgs", []):
+            if is_buy and fvg.get("type") == "FVG_BAJISTA" and fvg.get("tf") == "M5":
+                lvl = _safe_float(fvg.get("bottom"), _safe_float(fvg.get("mid")))
+                if lvl > entry_price + wall_gap:
+                    opposing_candidates.append((lvl, "FVG_BAJISTA M5"))
+            elif (not is_buy) and fvg.get("type") == "FVG_ALCISTA" and fvg.get("tf") == "M5":
+                lvl = _safe_float(fvg.get("top"), _safe_float(fvg.get("mid")))
+                if lvl < entry_price - wall_gap:
+                    opposing_candidates.append((lvl, "FVG_ALCISTA M5"))
+
+        for w_val, w_lbl in (
+            (_safe_float(liq.get("macro_poc")), "Macro-POC M15"),
+            (_safe_float(liq.get("ema21_m5")), "EMA21 M5"),
+            (_safe_float(liq.get("pdh") if is_buy else liq.get("pdl")), "PDH" if is_buy else "PDL"),
+        ):
+            if w_val > 0:
+                if (is_buy and w_val > entry_price + wall_gap) or ((not is_buy) and w_val < entry_price - wall_gap):
+                    opposing_candidates.append((w_val, w_lbl))
+
+        opposing_wall_r = None
+        opposing_wall_label = None
+        if opposing_candidates:
+            opposing_candidates.sort(key=lambda x: abs(x[0] - entry_price))
+            w_px, w_lbl = opposing_candidates[0]
+            opposing_wall_r = round(abs(w_px - entry_price) / risk_distance, 2)
+            opposing_wall_label = w_lbl
+
+        # Verificar distancia al primer muro / imán en nuestra dirección
+        magnets = liq.get("upper_magnets", []) if is_buy else liq.get("lower_magnets", [])
+        nearest_magnet_r = None
+        nearest_magnet_label = None
+        if magnets:
+            m_lvl, m_lbl = magnets[0]
+            nearest_magnet_r = round(abs(float(m_lvl) - entry_price) / risk_distance, 2)
+            nearest_magnet_label = m_lbl
+
+        # Cobro Directo 1:2.05 vs Runner en ADX >= 28
+        if not is_counter_trend and eff_adx >= 28.0 and (nearest_magnet_r is None or nearest_magnet_r >= 2.40):
+            trade_style = "TREND_RUNNER"
+            runner_potential = True
+            effective_tp_ratio = 2.85
+            tp_note = f"Modo Runner HFT (ADX {eff_adx:.1f} >= 28): Candado +1.65R en 2.0R, +2.00R en +2.35R y expansión M1/M5"
+        elif nearest_magnet_r is not None and 2.02 <= nearest_magnet_r <= 2.25:
+            trade_style = "DIRECT_1_TO_2"
+            runner_potential = False
+            effective_tp_ratio = round(max(2.05, min(2.12, nearest_magnet_r - 0.03)), 2)
+            tp_note = f"Cobro directo 1:{effective_tp_ratio:.2f} delante de {nearest_magnet_label}"
+        else:
+            trade_style = "DIRECT_1_TO_2"
+            runner_potential = False
+            effective_tp_ratio = 2.08
+            tp_note = "Cobro directo del 100% en 1:2.08 sin parciales intermedios"
+
+        target_1_to_2 = round(entry_price + (2.0 * risk_distance) if is_buy else entry_price - (2.0 * risk_distance), digits)
+        locked_sl_at_1_2 = round(entry_price + (1.65 * risk_distance) if is_buy else entry_price - (1.65 * risk_distance), digits)
+        optimal_tp = round(
+            entry_price + (effective_tp_ratio * risk_distance) if is_buy else entry_price - (effective_tp_ratio * risk_distance),
+            digits,
+        )
+
+        eff_risk_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        balance = _safe_float(account_summary.get("balance"), 0.0)
+        try:
+            lot_size, lot_details = self.risk_calculator.calculate_lot(
+                symbol=symbol,
+                entry_price=entry_price,
+                sl_price=optimal_sl,
+                account_balance=balance,
+                risk_pct=eff_risk_pct,
+                preloaded_tick=tick,
+            )
+        except ValueError as error:
+            return {"success": False, "symbol": symbol, "action": chosen_action, "error": str(error)}
+
+        # Mejora #4: Incluir comisión estimada RawSpread/Zero/ECN dentro del presupuesto neto <= 2.0%
+        acct_tag = f"{account_summary.get('name', '')} {account_summary.get('server', '')}".upper()
+        curr_spread_pips = _safe_float(tick_flow.get("current_spread_pips"), spread_price / max(pip_sz, point))
+        is_raw = any(tok in acct_tag for tok in ("RAW", "ZERO", "ECN")) or (is_gold_symbol(symbol) and curr_spread_pips <= 0.9)
+        is_usc = str(account_summary.get("currency", "")).upper() == "USC"
+        comm_per_lot = (700.0 if is_usc else 7.0) if is_raw else 0.0
+        vol_min = float(lot_details.get("volume_min", 0.01) or 0.01)
+        vol_step = float(lot_details.get("volume_step", 0.01) or 0.01)
+        target_risk_amount = float(lot_details.get("target_risk_amount", balance * eff_risk_pct / 100.0))
+        est_commission = round(lot_size * comm_per_lot, 2)
+        raw_adjusted = False
+        while comm_per_lot > 0 and lot_size > vol_min and (float(lot_details.get("actual_risk_amount", 0.0)) + est_commission) > target_risk_amount:
+            cand_lot = round(max(vol_min, lot_size - vol_step), 6)
+            if cand_lot >= lot_size:
+                break
+            try:
+                adj_lot, adj_details = RiskCalculator.size_from_tick(
+                    symbol,
+                    entry_price,
+                    optimal_sl,
+                    balance,
+                    eff_risk_pct,
+                    tick,
+                    requested_volume=cand_lot,
+                )
+                lot_size = adj_lot
+                lot_details = adj_details
+                est_commission = round(lot_size * comm_per_lot, 2)
+                raw_adjusted = True
+            except ValueError:
+                break
+        lot_details["includes_commission"] = bool(comm_per_lot > 0)
+        lot_details["estimated_commission"] = est_commission
+        lot_details["net_risk_with_commission"] = round(float(lot_details.get("actual_risk_amount", 0.0)) + est_commission, 2)
+        lot_details["raw_spread_adjusted"] = raw_adjusted
+
+        # Verificación conservadora de margen libre (<= 35% si el broker reporta margen libre y contract_size)
+        free_margin = _safe_float(account_summary.get("free_margin"), 0.0)
+        leverage = max(1.0, _safe_float(account_summary.get("leverage"), 500.0))
+        contract_size = _safe_float(tick.get("trade_contract_size"), 0.0)
+        if free_margin > 0 and contract_size > 0:
+            est_margin = (lot_size * contract_size * entry_price) / leverage
+            # En cuentas USC, balance/free_margin vienen en USC mientras contract_size*price puede estar en USD
+            if str(account_summary.get("currency", "")).upper() == "USC":
+                est_margin *= 100.0
+            if est_margin > free_margin * 0.35:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "action": chosen_action,
+                    "error": f"Margen libre insuficiente (consumiría > 35% del margen libre para {lot_size} lotes en {symbol}).",
+                }
+
+        sl_pips = round(risk_distance / pip_sz, 1) if pip_sz > 0 else 0.0
+        return {
+            "success": True,
+            "symbol": symbol,
+            "action": chosen_action,
+            "setup_name": setup_name,
+            "setup_score": setup_score,
+            "setup_reasons": setup_reasons,
+            "entry_price": round(entry_price, digits),
+            "optimal_sl": optimal_sl,
+            "target_1_to_2": target_1_to_2,
+            "locked_sl_at_1_2": locked_sl_at_1_2,
+            "optimal_tp": optimal_tp,
+            "effective_tp_ratio": effective_tp_ratio,
+            "trade_style": trade_style,
+            "runner_potential": runner_potential,
+            "is_counter_trend": is_counter_trend,
+            "is_counter_m5": is_counter_m5,
+            "m5_aligned": m5_aligned,
+            "breakeven_trigger_r": breakeven_trigger_r,
+            "sl_pips": sl_pips,
+            "spread_to_sl_ratio": spread_to_sl_ratio,
+            "nearest_magnet_r": nearest_magnet_r,
+            "nearest_magnet_label": nearest_magnet_label,
+            "opposing_wall_r": opposing_wall_r,
+            "opposing_wall_label": opposing_wall_label,
+            "estimated_commission": est_commission,
+            "range_pos_pct": range_pos,
+            "recommended_lot": lot_size,
+            "lot_details": lot_details,
+            "tp_note": tp_note,
+            "price_a": liq.get("price_a"),
+            "price_b": liq.get("price_b"),
+            "magnet_label": liq.get("magnet_label"),
+        }

@@ -17,14 +17,26 @@ __pycache__/
 *$py.class
 *.so
 
-# Bases de datos y almacenamiento local
+# Bases de datos y estado en tiempo real (evita exponer cuentas o historiales locales)
 *.sqlite3
 *.db
 *.duckdb
-data/cache/
-data/live_state.json
-data/agent_debate.json
+*.duckdb.wal
+data/
 logs/
+
+# Carpetas y archivos ajenos al sistema de trading Nexus
+.codex-attachments/
+.gemini-checkout/
+.gemini-deps/
+.packet-tracer-mcp-venv/
+entorno_gemini/
+packet-tracer-work/
+tools/
+videos/
+*.wav
+*.pts
+abrir_*.ps1
 
 # IDEs
 .vscode/

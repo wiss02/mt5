@@ -1,71 +1,26 @@
-# 🚀 PLATAFORMA DE TRADING CUANTITATIVO MULTI-AGENTE (MT5 + SWARM CONSENSUS)
-> **Documento de Sincronización para Colaboración entre ChatGPT y Antigravity**  
+# 🚀 PLATAFORMA DE TRADING CUANTITATIVO MULTI-AGENTE NEXUS v2 (MT5)
+> **Documento Maestro de Estado del Sistema**  
 > *Última actualización: Noviembre 2026*
 
 ---
 
-## 📌 1. Estado Actual del Proyecto (Status: 100% OPERATIVO EN VIVO)
-- **Servidor Web Local:** Nexus se inicia con `.\.venv\Scripts\python.exe -m src.web.app` en `http://127.0.0.1:8502`.
-- **Entorno:** Python `3.11.7` (64-bit) en `.venv`.
-- **Modo Dual MT5:** Totalmente funcional entre Demo (Exness) y Real (Vantage).
-- **Red de Agentes de Consenso:** Activa en `src/agents/consensus_network.py`.
-- **Enlace de Datos en Tiempo Real:** `data/live_state.json` y `data/agent_debate.json`.
-
----
-
-## 🏛️ 2. El Comité de Agentes en Vivo (Consensus Network)
-
-Para lograr consistencia y rentabilidad real protegiendo el capital, las decisiones se toman a través de un **comité de 4 agentes especializados** que debaten y votan en tiempo real:
-
-1. 🐂 **`BullHunter` (Especialista en Estructura Alcista y Liquidez):**
-   - Identifica confluencias de compra, tomas de liquidez en mínimos, rebotes en EMA 21/50 y momentum RSI.
-2. 🐻 **`BearCritic` (El Abogado del Diablo):**
-   - Busca activamente las fallas, resistencias mayores H1, trampas de liquidez y spreads elevados para invalidar malas operaciones.
-3. 🛡️ **`RiskSentinel` (Matemático de Capital):**
-   - Aplica el control de riesgo: cálculo de lote exacto según 1% de riesgo por trade, ratio R/B mínimo 1:2.0 y Stop Loss por ATR.
-4. ⚖️ **`ChiefArbiter` (Juez y Director de Mesa):**
-   - Pondera el debate entre BullHunter y BearCritic. Solo aprueba la orden si el **Consenso supera el 75%** y RiskSentinel otorga luz verde.
-
----
-
-## 🌐 3. Servidor Web del Panel (Creado por ChatGPT)
-- **URL Local:** `http://127.0.0.1:8502`
-- **Endpoints:**
-  - `GET /` -> Interfaz completa de supervisión NEXUS.
-  - `GET /api/snapshot` -> Datos de cuenta, métricas y velas.
-  - `GET /api/agents` -> Estado del escáner multimercado y debates del comité.
-  - `POST /api/terminal` -> Conmutación en caliente entre cuenta DEMO y REAL.
-  - `POST /api/manual_trade` -> Envío manual de órdenes al terminal conectado.
-
----
-
-## 📁 4. Estructura de Archivos
-```text
-plataforma/
-├── .venv/                         # Entorno virtual
-├── data/
-│   ├── live_state.json            # Estado maestro para la web
-│   └── agent_debate.json          # Transcripción del debate del comité
-├── src/
-│   ├── core/
-│   │   ├── __init__.py
-│   │   └── mt5_connector.py       # Conexión dual MT5 y ejecución de órdenes
-│   ├── agents/
-│   │   ├── __init__.py
-│   │   ├── scout_agent.py         # Escáner cuantitativo MTF
-│   │   ├── consensus_network.py   # Red de debate de 4 agentes
-│   │   ├── risk_guardian.py       # Gestor de riesgo matemático
-│   │   ├── trade_manager.py       # Breakeven y trailing stop
-│   │   └── brain_agent.py         # Orquestador del sistema
-│   └── web/                       # Panel Web NEXUS (HTTP Server + Static Assets)
-│       ├── app.py                 # Servidor HTTP local (puerto 8502 por defecto)
-│       └── static/                # HTML, CSS, JS, Bootstrap
-├── run_agents.py                  # Ciclo de agentes por consola
-├── manual_order.py                # Envío manual de órdenes por consola
-├── test_debate.py                 # Prueba del debate en directo
-└── PROJECT_STATUS.md              # Sincronización con ChatGPT
-```
-
-## 5. Repositorio y datos locales
-
-El README contiene el inicio rápido de Nexus y las pruebas del panel. Las capturas que genera MT5, el debate de los agentes, las credenciales y el entorno virtual quedan en el equipo. Para retomar el trabajo con Codex o Antigravity, consultar este archivo y el historial del repositorio.
+## 📌 1. Estado Actual del Proyecto (`Nexus v2`)
+- **Servidor Web Local:** `http://127.0.0.1:8000` (Lanzador Windows: `Abrir_Nexus.bat`).
+- **Rule Global Always-On:** `AGENTS.md` (Doble cerradura `2.0%`, Petróleo SOLO VENTA, Candado Real `1:2` (`+1.65R` → `+2.00R`), Escudo Correlación USD, Oro sin vetos rígidos, respeto total a ventanas MT5, fallback automático Anthropic → Gemini).
+- **3 Perfiles Multi-Modelo Seleccionables (`src/core/ai_profiles.py`):**
+  - 🔴 **Francotirador:** `Orchestrator (Neon)` · `Gemini 4 Hydrogen (High)` · `Gemini 4 Neon (High)` · `Claude Opus 5.5 (High)` · `Gemini 4 Argon (High)` · `Gemini 4 Neon (Extra)` · `QuantCoach: Claude Sonnet 5.5 (High)`.
+  - 🟡 **Institucional:** `Orchestrator (Argon)` · `Gemini 3.8 Flash` · `Gemini 4 Argon (High)` · `Claude Sonnet 5.5 (High)` · `Gemini 4 Neon (Extra)`.
+  - 🟢 **Ahorro:** `Orchestrator (Argon)` · `Gemini 3.8 Flash (Medium)` · `Gemini 4 Hydrogen (Medium)` · `Claude Sonnet 5.5 (Medium)` · `Gemini 4 Argon (High)`.
+  - **Cadena Automática de Fallback:** Si se agota la cuota de Anthropic (`Claude Opus/Sonnet 5.5`), sustituye automáticamente por `Gemini 4 Neon / Argon [Modo Abogado del Diablo]` sin detener el sistema y restaura Claude cuando vuelve la cuota.
+- **7 Skills Institucionales Avanzadas (`.agents/skills/`):**
+  1. `smc-liquidity-lens` (`scripts/market_lens.py`) — `PDH/PDL`, rango Asia, `Volume POC`, `FVG`, régimen de mercado.
+  2. `gold-macro-engine` (`scripts/gold_macro_deep.py`) — `XAUUSD` + `DXY` + `US10Y` + `VIX` + noticias sin veto rígido.
+  3. `nasdaq-oil-desk` (`scripts/nasdaq_oil_context.py`) — Mapa de Calor 7 Magníficos (`NVDA..TSLA+QQQ`) + `USOIL` SOLO VENTA.
+  4. `news-volatility-reactor` (`scripts/news_radar.py`) — Ventanas de noticias USD + auditoría de spread.
+  5. `risk-correlation-shield` (`scripts/correlation_guard.py`) — Escudo Correlación USD (máx. 2 posiciones), `2.0%` determinista y Candado `1:2`.
+  6. `trade-memory-coach` (`scripts/trade_memory.py` + `references/learned_lessons.md`) — Memoria episódica DuckDB aislada por perfil (`DEMO USD` vs `REAL USC`) y `QuantCoach`.
+  7. `dynamic-sl-tp-architect` (`scripts/sl_tp_architect.py`) — Ingeniería dinámica de SL estructural, TP por imanes de liquidez (`PDH/PDL/POC`), Break-Even limpio (`+1.35R`, o `+1.15R` contra-tendencia), sin parciales, cobro directo `1:2` o Candado Real + Runner automático en `M5 + ATR`.
+- **Mapa de Calor Dual (`src/core/market_heatmap.py`):** Nasdaq Big-Tech (7 Magníficos + QQQ) + Liquidez/Régimen de los 7 activos MT5.
+- **Aprendizaje Continuo (`src/core/trade_journal.py` + `src/core/alert_queue.py`):** Diario en `data/trade_journal.duckdb` sincronizado con MT5 (`Magic #998877`) + cola inteligente de gatillos (`data/alert_queue.json`) con enfriamiento por activo.
+- **Servidor MCP (`src/mcp/mt5_server.py`):** 10 herramientas conectadas a Antigravity (`mt5-nexus`).
+- **Modo Dual MT5 sin Bloqueo de Ventanas (`src/core/mt5_connector.py`):** Demo en Exness (`USD`) y Real en Vantage (`USC` Cent), conectando solo a instancias visibles sin cerrar ni ocultar ventanas del escritorio del usuario.

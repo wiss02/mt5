@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="es" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexus HFT Gold Turbo · Exclusivo Oro (XAUUSD)</title>
+  <link rel="stylesheet" href="/assets/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/assets/vendor/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="/assets/hft.css">
+  <script defer src="/assets/vendor/bootstrap.bundle.min.js"></script>
+  <script defer src="/assets/plotly.js"></script>
+  <script defer src="/assets/hft.js"></script>
+</head>
+<body>
+  <header class="hft-topbar">
+    <div class="d-flex align-items-center gap-3">
+      <div class="brand-badge"><i class="bi bi-lightning-charge-fill"></i></div>
+      <div>
+        <div class="fw-bold fs-5 lh-1">Nexus HFT Gold Turbo <span class="badge bg-warning text-dark ms-1">SOLO ORO · XAUUSD</span></div>
+        <small class="text-info-emphasis">Order Flow Tick-by-Tick · Pulso 200ms · Escáner 800ms · Riesgo &le; 2.0%</small>
+      </div>
+    </div>
+
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span id="conn-pill" class="pill pill-off">
+        <span class="dot"></span>
+        <span id="conn-label">Sin conexión MT5</span>
+      </span>
+      <span id="telemetry-pill" class="pill pill-info">5 Hz · 0 ms</span>
+
+      <div class="btn-group btn-group-sm">
+        <button id="btn-demo" type="button" class="btn btn-outline-success">DEMO (USD)</button>
+        <button id="btn-real" type="button" class="btn btn-outline-danger">REAL (USC)</button>
+      </div>
+
+      <select id="risk-select" class="form-select form-select-sm w-auto" title="Riesgo por operación (máx. 2.0%)">
+        <option value="0.5">Riesgo 0.5%</option>
+        <option value="1.0">Riesgo 1.0%</option>
+        <option value="1.5">Riesgo 1.5%</option>
+        <option value="2.0" selected>Riesgo 2.0%</option>
+      </select>
+
+      <button id="btn-auto" type="button" class="btn btn-sm btn-outline-warning">
+        <i class="bi bi-robot"></i> <span id="auto-label">Piloto HFT: PAUSA</span>
+      </button>
+      <button id="btn-scan" type="button" class="btn btn-sm btn-outline-info">
+        <i class="bi bi-radar"></i> Escanear Oro
+      </button>
+      <button id="btn-close-all" type="button" class="btn btn-sm btn-danger">
+        <i class="bi bi-exclamation-octagon-fill"></i> Cierre Emergencia
+      </button>
+    </div>
+  </header>
+
+  <main class="container-fluid py-3">
+    <div id="alert-banner" class="alert alert-info py-2 px-3 mb-3 d-none" role="status"></div>
+
+    <!-- KPIs Cuenta -->
+    <section class="row row-cols-2 row-cols-lg-4 g-2 mb-3">
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">Balance</div>
+          <div id="kpi-balance" class="kpi-val">—</div>
+          <div id="kpi-mode" class="kpi-sub">Esperando terminal</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">Equity</div>
+          <div id="kpi-equity" class="kpi-val">—</div>
+          <div id="kpi-session" class="kpi-sub">Sesión</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">Flotante</div>
+          <div id="kpi-profit" class="kpi-val">—</div>
+          <div id="kpi-pos-count" class="kpi-sub">0 posiciones</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">Margen Libre</div>
+          <div id="kpi-margin" class="kpi-val">—</div>
+          <div class="kpi-sub">Sin parciales · Cobro 1:2 / Runner</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Radiografía Microestructural & Macro Exclusiva de XAUUSD -->
+    <section class="row row-cols-2 row-cols-md-4 row-cols-xl-6 g-2 mb-3">
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">VWAP M1</div>
+          <div id="gold-vwap" class="kpi-val fs-5">—</div>
+          <div id="gold-poc" class="kpi-sub">Micro-POC: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">Liquidez PDH / PDL</div>
+          <div id="gold-pdh" class="kpi-val fs-6">—</div>
+          <div id="gold-pdl" class="kpi-sub">PDL: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">DXY (Dólar)</div>
+          <div id="gold-dxy" class="kpi-val fs-5">—</div>
+          <div id="gold-dxy-eff" class="kpi-sub">Efecto Oro: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">Bonos US10Y</div>
+          <div id="gold-us10y" class="kpi-val fs-5">—</div>
+          <div id="gold-us10y-eff" class="kpi-sub">Tendencia: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">VIX (Refugio)</div>
+          <div id="gold-vix" class="kpi-val fs-5">—</div>
+          <div id="gold-vix-reg" class="kpi-sub">Régimen: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-box">
+          <div class="kpi-lbl">Vector Precio A &rarr; B</div>
+          <div id="gold-ab" class="kpi-val fs-6">—</div>
+          <div id="gold-magnet" class="kpi-sub">Imán: —</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cabina Gráfico + Ticket HFT Oro -->
+    <section class="row g-3 mb-3">
+      <div class="col-12 col-xl-8">
+        <div class="panel-card h-100">
+          <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+            <div>
+              <h5 id="chart-title" class="mb-0">Microestructura en Vivo · XAUUSD (Oro)</h5>
+              <small id="chart-narrative" class="text-secondary">Analizando Precio A &rarr; Precio B en Oro…</small>
+            </div>
+            <div class="btn-group btn-group-sm" id="tf-group">
+              <button type="button" class="btn btn-info active" data-tf="M1">M1</button>
+              <button type="button" class="btn btn-outline-secondary" data-tf="M5">M5</button>
+              <button type="button" class="btn btn-outline-secondary" data-tf="M15">M15</button>
+              <button type="button" class="btn btn-outline-secondary" data-tf="H1">H1</button>
+            </div>
+          </div>
+          <div id="hft-chart" style="height:370px;"></div>
+        </div>
+      </div>
+
+      <div class="col-12 col-xl-4">
+        <div class="panel-card h-100 d-flex flex-column justify-content-between">
+          <div>
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <h5 class="mb-0"><i class="bi bi-crosshair"></i> Disparo Quirúrgico Oro</h5>
+              <span class="badge bg-warning text-dark">SOLO XAUUSD</span>
+            </div>
+
+            <div class="mb-2">
+              <label class="form-label small text-secondary mb-1">Activo Exclusivo</label>
+              <select id="symbol-select" class="form-select form-select-sm" disabled>
+                <option value="XAUUSD" selected>XAUUSD (Oro Institucional)</option>
+              </select>
+            </div>
+
+            <div class="flow-meter mb-2">
+              <div class="d-flex justify-content-between small">
+                <span>Tick Delta: <strong id="tick-delta-lbl">0%</strong></span>
+                <span>Cinta: <strong id="tps-lbl">0.0/s</strong></span>
+              </div>
+              <div class="progress mt-1" style="height:8px;">
+                <div id="delta-bar" class="progress-bar bg-info" style="width:50%;"></div>
+              </div>
+              <small id="abs-state-lbl" class="text-info d-block mt-1">Sin datos de cinta</small>
+            </div>
+
+            <div id="plan-box" class="plan-grid small mb-3">
+              <div><span>Entrada:</span> <strong id="p-entry">—</strong></div>
+              <div><span>Stop Loss:</span> <strong id="p-sl" class="text-danger">—</strong></div>
+              <div><span>Candado 1:2:</span> <strong id="p-lock" class="text-warning">—</strong></div>
+              <div><span>TP Objetivo:</span> <strong id="p-tp" class="text-success">—</strong></div>
+              <div><span>Lote (&le;2%):</span> <strong id="p-lot">—</strong></div>
+              <div><span>Rango 6h:</span> <strong id="p-range">—</strong></div>
+            </div>
+          </div>
+
+          <div class="d-grid gap-2">
+            <div class="row g-2">
+              <div class="col-6">
+                <button id="btn-buy" type="button" class="btn btn-success w-100 fw-semibold">
+                  <i class="bi bi-arrow-up-right-circle"></i> BUY ORO
+                </button>
+              </div>
+              <div class="col-6">
+                <button id="btn-sell" type="button" class="btn btn-danger w-100 fw-semibold">
+                  <i class="bi bi-arrow-down-right-circle"></i> SELL ORO
+                </button>
+              </div>
+            </div>
+            <button id="btn-auto-exec" type="button" class="btn btn-outline-info btn-sm">
+              <i class="bi bi-lightning-fill"></i> Ejecutar Mejor Dirección Oro (AUTO)
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Radar en Vivo de XAUUSD -->
+    <section class="panel-card mb-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h5 class="mb-0"><i class="bi bi-activity"></i> Radar Order Flow &amp; Trayectoria Precio A &rarr; Precio B (XAUUSD)</h5>
+        <small class="text-secondary">Actualización automática cada 800ms · Cero vetos rígidos por noticias</small>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-dark table-hover table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th>Símbolo</th>
+              <th>Precio</th>
+              <th>Spread</th>
+              <th>Ticks/s</th>
+              <th>Tick Delta</th>
+              <th>Estado Cinta</th>
+              <th>Rango 6h</th>
+              <th>Precio A &rarr; Precio B</th>
+              <th>Score HFT</th>
+              <th>Veredicto</th>
+            </tr>
+          </thead>
+          <tbody id="radar-body">
+            <tr><td colspan="10" class="text-center text-secondary py-3">Conecta MetaTrader 5 para iniciar el radar exclusivo de Oro (XAUUSD).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Posiciones + Comité HFT + Sala de Mando -->
+    <section class="row g-3">
+      <div class="col-12 col-xl-5">
+        <div class="panel-card h-100">
+          <h5><i class="bi bi-shield-lock-fill"></i> Posiciones Oro Gestionadas (Lazo 200ms)</h5>
+          <div id="positions-box" class="small text-secondary">Sin posiciones abiertas.</div>
+          <hr class="border-secondary-subtle">
+          <h6>Bitácora Instantánea</h6>
+          <div id="events-box" class="scroll-box small"></div>
+        </div>
+      </div>
+
+      <div class="col-12 col-xl-4">
+        <div class="panel-card h-100">
+          <h5><i class="bi bi-cpu-fill"></i> Comité HFT Oro (5 Nodos)</h5>
+          <div id="debate-box" class="scroll-box small">Sin debate activo todavía.</div>
+        </div>
+      </div>
+
+      <div class="col-12 col-xl-3">
+        <div class="panel-card h-100 d-flex flex-column">
+          <h5><i class="bi bi-chat-dots-fill"></i> Sala de Mando IA</h5>
+          <div id="chat-box" class="scroll-box flex-grow-1 mb-2 small"></div>
+          <form id="chat-form" class="input-group input-group-sm">
+            <input id="chat-input" type="text" class="form-control" placeholder="Orden o consulta de Oro al Director...">
+            <button class="btn btn-info" type="submit">Enviar</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

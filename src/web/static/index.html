@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-bs-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#171d2a">
-  <title>Nexus · Terminal de trading</title>
+  <meta name="theme-color" content="#f8f9fa">
+  <title>Nexus · Panel Operativo MT5</title>
   <link rel="stylesheet" href="/assets/vendor/bootstrap.min.css">
   <link rel="stylesheet" href="/assets/vendor/bootstrap-icons.min.css">
   <link rel="stylesheet" href="/assets/panel.css">
@@ -13,239 +13,1001 @@
 </head>
 <body>
   <a class="visually-hidden-focusable skip-link" href="#workspace">Ir al contenido</a>
-  <div class="app-shell">
-    <aside id="sidebar" class="sidebar offcanvas-lg offcanvas-start" tabindex="-1" aria-labelledby="sidebar-title">
-      <div class="sidebar-inner">
-        <div class="brand">
-          <span class="brand-mark"><i class="bi bi-activity" aria-hidden="true"></i></span>
-          <span id="sidebar-title">Nexus</span>
-          <button type="button" class="btn-close btn-close-white ms-auto d-lg-none" data-bs-dismiss="offcanvas"
-                  data-bs-target="#sidebar" aria-label="Cerrar menú"></button>
-        </div>
-        <div class="nav-label">Espacio de trabajo</div>
-        <nav class="nav flex-column side-nav" aria-label="Secciones">
-          <a class="nav-link active" href="#resumen" aria-current="page"><i class="bi bi-grid-1x2" aria-hidden="true"></i> Resumen</a>
-          <a class="nav-link" href="#mercados"><i class="bi bi-bar-chart-line" aria-hidden="true"></i> Mercados</a>
-          <a class="nav-link" href="#riesgo"><i class="bi bi-shield-check" aria-hidden="true"></i> Riesgo y lotaje</a>
-          <a class="nav-link" href="#posiciones"><i class="bi bi-briefcase" aria-hidden="true"></i> Posiciones</a>
-          <a class="nav-link" href="#agentes"><i class="bi bi-diagram-3" aria-hidden="true"></i> Agentes</a>
-          <a class="nav-link" href="#configuracion"><i class="bi bi-sliders" aria-hidden="true"></i> Configuración</a>
-        </nav>
-        <div class="sidebar-foot">
-          <span class="terminal-icon"><i class="bi bi-pc-display" aria-hidden="true"></i></span>
-          <div><strong>MetaTrader 5</strong><small id="sidebar-server">Terminal local</small></div>
+
+  <!-- CABECERA INSTITUCIONAL STICKY + CINTA DE COTIZACIONES + PESTAÑAS AFUERA -->
+  <header class="pro-header">
+    <div class="topbar">
+      <div class="brand-cluster">
+        <span class="brand-mark"><i class="bi bi-activity" aria-hidden="true"></i></span>
+        <div>
+          <div class="brand-title">Nexus</div>
+          <small class="brand-sub" id="sidebar-server">Panel MT5 · Candado 1:2</small>
         </div>
       </div>
-    </aside>
 
-    <div class="app-main">
-      <header class="topbar">
-        <div class="d-flex align-items-center gap-2">
-          <button class="btn icon-button d-lg-none" type="button" aria-label="Abrir menú" aria-controls="sidebar"
-                  data-bs-toggle="offcanvas" data-bs-target="#sidebar"><i class="bi bi-list" aria-hidden="true"></i></button>
-          <span class="topbar-label">Terminal de trading</span>
-          <span class="mobile-brand d-lg-none">Nexus</span>
-        </div>
-        <div class="topbar-actions">
-          <span id="connection-state" class="connection-state"><span class="status-dot"></span><span id="connection-label">Sin conexión</span></span>
-          <button class="btn icon-button" id="theme-toggle" type="button" aria-label="Activar tema oscuro" title="Cambiar tema">
-            <i class="bi bi-moon-stars" aria-hidden="true"></i>
-          </button>
-          <button class="btn btn-terminal" type="button" data-bs-toggle="modal" data-bs-target="#terminal-modal">
-            <i class="bi bi-plug" aria-hidden="true"></i><span id="terminal-button-label">Conectar MT5</span>
-          </button>
-        </div>
-      </header>
+      <div class="topbar-actions">
+        <span id="connection-state" class="connection-pill" data-state="offline">
+          <span class="status-dot"></span>
+          <span id="connection-label">Sin conexión MT5</span>
+        </span>
+        <button type="button" id="bridge-status-btn" class="bridge-pill" data-state="offline" title="Estado de Antigravity CLI (agy.exe). Clic para activar o pausar auditorías automáticas por gatillo.">
+          <span class="status-dot"></span>
+          <span id="bridge-status-label">CLI Antigravity: Verificando…</span>
+        </button>
+        <button type="button" id="auto-trade-btn" class="btn btn-outline-secondary btn-sm">
+          <i class="bi bi-robot" aria-hidden="true"></i>
+          <span id="auto-trade-label">Piloto IA: EN PAUSA</span>
+        </button>
+        <button type="button" id="refresh" class="btn icon-button" title="Actualizar ahora" aria-label="Actualizar datos">
+          <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+        </button>
+        <button class="btn icon-button" id="theme-toggle" type="button" aria-label="Cambiar tema claro/oscuro" title="Cambiar tema">
+          <i class="bi bi-sun" aria-hidden="true"></i>
+        </button>
+        <button class="btn btn-terminal btn-sm px-3" type="button" data-bs-toggle="modal" data-bs-target="#terminal-modal">
+          <i class="bi bi-plug-fill" aria-hidden="true"></i>
+          <span id="terminal-button-label">Conectar MT5</span>
+        </button>
+      </div>
+    </div>
 
-      <main class="workspace container-fluid" id="workspace" tabindex="-1">
-        <div class="page-heading">
-          <div>
-            <p class="page-context" id="page-date"></p>
-            <h1 id="page-title">Vista general</h1>
-            <p id="page-description">Cuenta, cotizaciones y posiciones en MetaTrader 5.</p>
+    <!-- CINTA INTERACTIVA DE COTIZACIONES EN VIVO -->
+    <div class="ticker-tape" id="ticker-tape" aria-label="Cinta de precios en vivo">
+      <span class="small text-muted"><i class="bi bi-lightning-charge" aria-hidden="true"></i> Conecta MetaTrader 5 para transmitir cotizaciones en tiempo real…</span>
+    </div>
+
+    <!-- BARRA DE PESTAÑAS DIRECTAS (SIEMPRE VISIBLE AFUERA) -->
+    <div class="nav-ribbon">
+      <nav class="top-pill-nav" aria-label="Secciones principales">
+        <a class="btn btn-sm btn-terminal nav-pill-link active" href="#resumen"><i class="bi bi-grid-1x2-fill" aria-hidden="true"></i> Centro de Mando (Todo)</a>
+        <a class="btn btn-sm btn-outline-secondary nav-pill-link" href="#chat"><i class="bi bi-chat-quote-fill" aria-hidden="true"></i> Sala de Mando IA</a>
+        <a class="btn btn-sm btn-outline-secondary nav-pill-link" href="#riesgo"><i class="bi bi-crosshair" aria-hidden="true"></i> Entrada 2% y Lotaje</a>
+        <a class="btn btn-sm btn-outline-secondary nav-pill-link" href="#agentes"><i class="bi bi-cpu-fill" aria-hidden="true"></i> Motor Cuantitativo y Macro</a>
+        <a class="btn btn-sm btn-outline-secondary nav-pill-link" href="#inteligencia"><i class="bi bi-fire" aria-hidden="true"></i> Mapa de Calor e IA</a>
+        <a class="btn btn-sm btn-outline-secondary nav-pill-link" href="#calendario"><i class="bi bi-calendar3" aria-hidden="true"></i> Calendario PnL</a>
+        <a class="btn btn-sm btn-outline-secondary nav-pill-link" href="#posiciones"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i> Posiciones (Candado 1:2)</a>
+        <a class="btn btn-sm btn-outline-secondary nav-pill-link" href="#mercados"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i> Gráfico y Mercados</a>
+        <a class="btn btn-sm btn-outline-secondary nav-pill-link" href="#configuracion"><i class="bi bi-sliders" aria-hidden="true"></i> Sistema</a>
+      </nav>
+      <div class="d-none d-xl-flex align-items-center gap-2 small text-muted">
+        <span id="page-date"></span>
+        <span>·</span>
+        <strong id="page-title" class="text-body">Centro de Mando</strong>
+        <span id="page-description" hidden></span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace container-fluid" id="workspace" tabindex="-1">
+    <div id="panel-notice" class="alert py-2 px-3 mb-3" role="status" hidden></div>
+
+    <!-- FILA 1: TARJETAS KPI DE CUENTA -->
+    <section class="row row-cols-2 row-cols-lg-4 g-3" aria-label="Métricas de cuenta" data-pages="resumen riesgo posiciones">
+      <div class="col">
+        <div class="kpi-card">
+          <div class="metric-label">
+            <span>Balance de Cuenta</span>
+            <span class="metric-icon-box"><i class="bi bi-wallet2" aria-hidden="true"></i></span>
           </div>
-          <div class="page-actions">
-            <button type="button" id="refresh" class="btn btn-outline-secondary refresh-button">
-              <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Actualizar
-            </button>
-          </div>
+          <div class="metric-value" id="balance">—</div>
+          <div class="metric-note">Capital base para cálculo del 2.0%</div>
         </div>
-        <div id="panel-notice" class="alert py-2 px-3" role="status" hidden></div>
+      </div>
+      <div class="col">
+        <div class="kpi-card kpi-blue">
+          <div class="metric-label">
+            <span>Patrimonio (Equity)</span>
+            <span class="metric-icon-box"><i class="bi bi-pie-chart-fill" aria-hidden="true"></i></span>
+          </div>
+          <div class="metric-value" id="equity">—</div>
+          <div class="metric-note">Valor líquido en tiempo real</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card kpi-gold">
+          <div class="metric-label">
+            <span>Resultado Flotante</span>
+            <span class="metric-icon-box"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i></span>
+          </div>
+          <div class="metric-value" id="floating-profit">—</div>
+          <div class="metric-note" id="position-count">Posiciones abiertas</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="kpi-card">
+          <div class="metric-label">
+            <span>Margen Libre</span>
+            <span class="metric-icon-box"><i class="bi bi-shield-check" aria-hidden="true"></i></span>
+          </div>
+          <div class="metric-value" id="free-margin">—</div>
+          <div class="metric-note">Candado 1:2 al alcanzar +2R · SL a +1.2R</div>
+        </div>
+      </div>
+    </section>
 
-        <section class="metrics row row-cols-2 row-cols-md-4 g-3" aria-label="Métricas de cuenta" data-pages="resumen riesgo posiciones">
-          <div class="col"><div class="metric">
-            <div class="metric-label"><i class="bi bi-wallet2" aria-hidden="true"></i> Balance</div>
-            <div class="metric-value" id="balance">—</div><div class="metric-note">Saldo de la cuenta</div>
-          </div></div>
-          <div class="col"><div class="metric">
-            <div class="metric-label"><i class="bi bi-pie-chart" aria-hidden="true"></i> Patrimonio</div>
-            <div class="metric-value" id="equity">—</div><div class="metric-note">Cuenta con resultado flotante</div>
-          </div></div>
-          <div class="col"><div class="metric">
-            <div class="metric-label"><i class="bi bi-graph-up" aria-hidden="true"></i> Resultado flotante</div>
-            <div class="metric-value" id="floating-profit">—</div><div class="metric-note" id="position-count">Posiciones abiertas</div>
-          </div></div>
-          <div class="col"><div class="metric">
-            <div class="metric-label"><i class="bi bi-layers" aria-hidden="true"></i> Margen libre</div>
-            <div class="metric-value" id="free-margin">—</div><div class="metric-note">Margen disponible</div>
-          </div></div>
-        </section>
+    <!-- FILA 2: CABINA DE OPERACIÓN PRO (GRÁFICO CON NIVELES + TICKET INTELIGENTE 2% LADO A LADO) -->
+    <section class="row g-3" aria-label="Cabina principal de trading" data-pages="resumen mercados riesgo">
+      <!-- COLUMNA GRÁFICO PRO -->
+      <div class="col-12 col-xl-7" id="chart-col" data-pages="resumen mercados">
+        <article class="surface h-100 d-flex flex-column">
+          <div class="surface-head">
+            <div class="instrument-heading">
+              <span class="instrument-icon"><i class="bi bi-candlestick" aria-hidden="true"></i></span>
+              <div>
+                <h2 id="instrument-title">Gráfico Institucional MT5</h2>
+                <p id="instrument-caption">Velas + Abanico EMAs (9 / 21 / 50) + Niveles SL / 1:2 / TP</p>
+              </div>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <div class="period-choices" role="group" aria-label="Temporalidad">
+                <button class="btn period" type="button" data-period="M1" aria-pressed="false">M1</button>
+                <button class="btn period" type="button" data-period="M5" aria-pressed="false">M5</button>
+                <button class="btn period" type="button" data-period="M15" aria-pressed="true">M15</button>
+                <button class="btn period" type="button" data-period="M30" aria-pressed="false">M30</button>
+                <button class="btn period" type="button" data-period="H1" aria-pressed="false">H1</button>
+                <button class="btn period" type="button" data-period="H4" aria-pressed="false">H4</button>
+                <button class="btn period" type="button" data-period="D1" aria-pressed="false">D1</button>
+              </div>
+              <button class="btn icon-button" id="edit-watch" type="button" title="Editar lista de seguimiento" aria-label="Editar mercados"
+                      data-bs-toggle="modal" data-bs-target="#watch-modal"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+            </div>
+          </div>
 
-        <section class="row g-3 market-layout" aria-label="Mercados y gráficos" data-pages="resumen mercados">
-          <div class="col-12 col-md-8">
-            <article class="surface card chart-card">
-              <div class="surface-head chart-head">
-                <div class="instrument-heading">
-                  <span class="instrument-icon"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i></span>
-                  <div><h2 id="instrument-title">Gráfico de velas</h2><p id="instrument-caption">MetaTrader 5 · UTC</p></div>
+          <div class="chart-area flex-grow-1">
+            <div id="candle-chart" class="candle-chart" role="img" aria-label="Gráfico de velas de MT5" hidden></div>
+            <div id="chart-empty" class="chart-empty">
+              <div class="chart-placeholder">
+                <span class="placeholder-icon mx-auto mb-2"><i class="bi bi-bar-chart-steps" aria-hidden="true"></i></span>
+                <strong id="chart-empty-title" class="d-block">Conecta MetaTrader 5</strong>
+                <p id="chart-empty-caption" class="small text-muted my-2">Elige tu cuenta DEMO o REAL para transmitir velas, EMAs y niveles de entrada.</p>
+                <button class="btn btn-terminal btn-sm mt-1" id="chart-connect" type="button"
+                        data-bs-toggle="modal" data-bs-target="#terminal-modal">Conectar Terminal</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="chart-footer">
+            <div class="ema-legend">
+              <span><span class="ema-dot" style="background:#3b82f6"></span>EMA 9 (Aceleración)</span>
+              <span><span class="ema-dot" style="background:#f59e0b"></span>EMA 21 (Valor)</span>
+              <span><span class="ema-dot" style="background:#8b5cf6"></span>EMA 50 (Estructura)</span>
+              <span id="watch-detail" class="ms-1"></span>
+            </div>
+            <button type="button" id="reset-chart" class="btn btn-link btn-sm p-0 text-decoration-none" hidden>Restablecer zoom</button>
+          </div>
+        </article>
+      </div>
+
+      <!-- COLUMNA TICKET DE ENTRADA INTELIGENTE AL 2% -->
+      <div class="col-12 col-xl-5" id="risk-col" data-pages="resumen riesgo">
+        <article class="surface h-100">
+          <div class="surface-head">
+            <div>
+              <h2>Gestor de Entrada Estructural (Riesgo 2%)</h2>
+              <p>Precio A → Precio B · SL tras liquidez · Candado 1:2 con SL a +1.2R al alcanzar +2R</p>
+            </div>
+            <span class="count-badge">Riesgo 2.0%</span>
+          </div>
+
+          <div class="p-3">
+            <div class="d-flex flex-wrap gap-1 mb-3" id="quick-symbol-pills">
+              <button type="button" class="btn quick-sym-btn active" data-sym="XAUUSD">XAUUSD · Oro</button>
+              <button type="button" class="btn quick-sym-btn" data-sym="NAS100">NAS100 · Nasdaq</button>
+              <button type="button" class="btn quick-sym-btn" data-sym="USOIL">USOIL · Petróleo (Venta)</button>
+              <button type="button" class="btn quick-sym-btn" data-sym="EURUSD">EURUSD</button>
+              <button type="button" class="btn quick-sym-btn" data-sym="GBPUSD">GBPUSD</button>
+              <button type="button" class="btn quick-sym-btn" data-sym="USDJPY">USDJPY</button>
+              <button type="button" class="btn quick-sym-btn" data-sym="BTCUSD">BTCUSD</button>
+            </div>
+
+            <form id="entry-form" class="row g-2">
+              <div class="col-12 col-sm-6">
+                <label for="trade-symbol" class="form-label small fw-semibold mb-1">Activo Seleccionado</label>
+                <select id="trade-symbol" class="form-select form-select-sm">
+                  <option value="XAUUSD" selected>XAUUSD — Oro (Gold)</option>
+                  <option value="NAS100">NAS100 / USTEC — Nasdaq 100</option>
+                  <option value="USOIL">USOIL / WTI — Petróleo (SOLO VENTA)</option>
+                  <option value="EURUSD">EURUSD — Euro / Dólar</option>
+                  <option value="GBPUSD">GBPUSD — Libra / Dólar</option>
+                  <option value="USDJPY">USDJPY — Dólar / Yen</option>
+                  <option value="BTCUSD">BTCUSD — Bitcoin / Dólar</option>
+                </select>
+              </div>
+              <div class="col-12 col-sm-6">
+                <label for="trade-action" class="form-label small fw-semibold mb-1">Dirección</label>
+                <select id="trade-action" class="form-select form-select-sm">
+                  <option value="AUTO">AUTO (Precio A → B + EMAs)</option>
+                  <option value="BUY">COMPRA (Sube · BUY)</option>
+                  <option value="SELL">VENTA (Baja · SELL)</option>
+                </select>
+              </div>
+              <div class="col-4">
+                <label for="trade-risk" class="form-label small fw-semibold mb-1">Riesgo (%)</label>
+                <input type="number" id="trade-risk" class="form-control form-control-sm" value="2.0" min="0.1" max="5.0" step="0.1">
+              </div>
+              <div class="col-4">
+                <label for="trade-tp-ratio" class="form-label small fw-semibold mb-1">Ratio TP (1:X)</label>
+                <input type="number" id="trade-tp-ratio" class="form-control form-control-sm" value="3.0" min="2.0" max="10.0" step="0.5">
+              </div>
+              <div class="col-4">
+                <label for="trade-sl-pips" class="form-label small fw-semibold mb-1">SL Pips (Opc.)</label>
+                <input type="number" id="trade-sl-pips" class="form-control form-control-sm" placeholder="Auto IA" min="1" step="1">
+              </div>
+
+              <div class="col-12 d-flex gap-2 pt-2">
+                <button type="button" id="preview-entry-btn" class="btn btn-outline-secondary btn-sm px-3">
+                  <i class="bi bi-arrow-repeat" aria-hidden="true"></i> Analizar
+                </button>
+                <button type="submit" id="execute-entry-btn" class="btn btn-execute-cta flex-grow-1">
+                  <i class="bi bi-lightning-charge-fill" aria-hidden="true"></i> Poner Operación Protegida (2%)
+                </button>
+              </div>
+            </form>
+
+            <!-- DIAGNÓSTICO VISUAL DE ENTRADA Y BACKTEST -->
+            <div id="entry-preview-box" class="blueprint-box mt-3" hidden>
+              <div id="preview-balance-warning" class="alert alert-warning py-2 px-2 small mb-2" hidden></div>
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-2">
+                <strong id="preview-title" class="small">Diagnóstico Estructural</strong>
+                <span id="preview-score" class="count-badge"></span>
+              </div>
+              <div class="row row-cols-2 g-2" id="preview-metrics"></div>
+              <div class="mt-2 pt-2 border-top border-secondary-subtle">
+                <div class="d-flex justify-content-between small mb-1">
+                  <span class="text-muted">Rentabilidad Comprobada (Velas M15):</span>
+                  <strong id="preview-bt-label">—</strong>
                 </div>
-                <div class="period-choices" role="group" aria-label="Periodo del gráfico">
-                  <button class="btn period" type="button" data-period="M1" aria-pressed="false">M1</button>
-                  <button class="btn period" type="button" data-period="M5" aria-pressed="false">M5</button>
-                  <button class="btn period" type="button" data-period="M15" aria-pressed="true">M15</button>
-                  <button class="btn period" type="button" data-period="M30" aria-pressed="false">M30</button>
-                  <button class="btn period" type="button" data-period="H1" aria-pressed="false">H1</button>
-                  <button class="btn period" type="button" data-period="H4" aria-pressed="false">H4</button>
-                  <button class="btn period" type="button" data-period="D1" aria-pressed="false">D1</button>
+                <div class="progress" style="height: 6px;">
+                  <div id="preview-bt-bar" class="progress-bar bg-success" style="width: 0%"></div>
                 </div>
               </div>
-              <div class="chart-area">
-                <div id="candle-chart" class="candle-chart" role="img" aria-label="Gráfico de velas de MT5" hidden></div>
-                <div id="chart-empty" class="chart-empty">
-                  <div class="chart-placeholder">
-                    <span class="placeholder-icon"><i class="bi bi-bar-chart" aria-hidden="true"></i></span>
-                    <strong id="chart-empty-title">Conecta MetaTrader 5</strong>
-                    <p id="chart-empty-caption">Selecciona tu terminal para ver el gráfico y las cotizaciones.</p>
-                    <button class="btn btn-outline-secondary btn-sm" id="chart-connect" type="button"
-                            data-bs-toggle="modal" data-bs-target="#terminal-modal">Elegir terminal</button>
+              <p id="preview-notes" class="small text-muted mb-0 mt-2"></p>
+            </div>
+
+            <div id="entry-result-msg" class="alert mt-3 mb-0 py-2 px-3 small" role="status" hidden></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- LISTA DE SEGUIMIENTO COMPACTA CUANDO SE ENTRA SOLO A #mercados -->
+    <section class="surface" data-pages="mercados" hidden>
+      <div class="surface-head">
+        <div><h2>Cotizaciones en Seguimiento</h2><p>Haz clic en cualquier instrumento para cargar sus velas</p></div>
+      </div>
+      <div id="watch-list" class="watch-list"></div>
+    </section>
+
+    <!-- SALA DE MANDO: CHAT INTERACTIVO CON ANTIGRAVITY Y AGENTES -->
+    <section class="surface command-chat-surface mb-3" data-pages="resumen chat" id="command-chat-section" aria-labelledby="chat-title">
+      <div class="surface-head">
+        <div class="d-flex align-items-center gap-2">
+          <span class="brand-mark" style="width: 34px; height: 34px; font-size: 16px;"><i class="bi bi-chat-quote-fill" aria-hidden="true"></i></span>
+          <div>
+            <h2 id="chat-title">Sala de Mando: Chat Real con Antigravity CLI (agy.exe)</h2>
+            <p>Responden tus modelos reales de Google AI Pro con contexto vivo de MT5, Liquidez SMC, Macro y DuckDB</p>
+          </div>
+        </div>
+        <div class="d-flex align-items-center gap-2">
+          <span id="chat-models-badge" class="count-badge">Perfil Activo · 6 Skills</span>
+          <button type="button" id="refresh-chat-btn" class="btn btn-outline-secondary btn-sm" title="Actualizar diálogo">
+            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="command-chat-body p-3">
+        <!-- BARRA VISIBLE DE SKILLS + AGENTES PERMANENTES EN ANTIGRAVITY CLI -->
+        <div class="d-flex flex-wrap align-items-center gap-1 mb-2 small" aria-label="Skills y agentes CLI activos">
+          <span class="text-muted fw-semibold me-1">CLI <code>/agents</code>:</span>
+          <span class="badge text-bg-primary">director-supremo-mt5</span>
+          <span class="badge text-bg-primary">bear-critic-mt5</span>
+          <span class="badge text-bg-primary">bull-hunter-mt5</span>
+          <span class="badge text-bg-primary">risk-sentinel-mt5</span>
+          <span class="badge text-bg-primary">quant-coach-mt5</span>
+          <span class="text-muted fw-semibold ms-2 me-1">Skills (6):</span>
+          <span class="badge text-bg-secondary">smc-liquidity-lens</span>
+          <span class="badge text-bg-secondary">gold-macro-engine</span>
+          <span class="badge text-bg-secondary">nasdaq-oil-desk</span>
+          <span class="badge text-bg-secondary">news-volatility-reactor</span>
+          <span class="badge text-bg-secondary">risk-correlation-shield</span>
+          <span class="badge text-bg-secondary">trade-memory-coach</span>
+          <span class="badge text-bg-dark">AGENTS.md</span>
+        </div>
+
+        <!-- CONTENEDOR DE MENSAJES -->
+        <div id="command-chat-messages" class="chat-messages-container mb-3" tabindex="0" role="log" aria-live="polite">
+          <div class="text-center py-4 text-muted small">Cargando sala de mando…</div>
+        </div>
+
+        <!-- BOTONES RÁPIDOS DE ACCIÓN -->
+        <div class="d-flex flex-wrap gap-1 mb-2" id="chat-quick-actions">
+          <button type="button" class="btn btn-outline-secondary btn-sm chat-prompt-btn" data-prompt="Antigravity, analiza la estructura de entrada en XAUUSD (Oro) ahora mismo">
+            🥇 Auditar Oro
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm chat-prompt-btn" data-prompt="Antigravity, revisa la situación en NAS100 (Nasdaq) y dame tu veredicto">
+            💻 Auditar Nasdaq
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm chat-prompt-btn" data-prompt="Antigravity, analiza si hay venta clara en USOIL (Petróleo)">
+            🛢️ Auditar Petróleo
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm chat-prompt-btn" data-prompt="Antigravity, cuál es el estado de las posiciones y el Candado 1:2?">
+            🛡️ Ver Posiciones 1:2
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm chat-prompt-btn" data-prompt="Antigravity, ejecuta la orden aprobada en XAUUSD al 2% de riesgo">
+            ⚡ Ejecutar Orden Oro (2%)
+          </button>
+        </div>
+
+        <!-- BARRA DE ENTRADA DE MENSAJES -->
+        <form id="command-chat-form" class="d-flex gap-2">
+          <input type="text" id="command-chat-input" class="form-control form-control-sm" placeholder="Habla con Antigravity (ej: 'analiza el oro', 'qué opinas del nasdaq', 'ejecuta venta al 2%')..." required autocomplete="off">
+          <button type="submit" id="command-chat-send" class="btn btn-terminal btn-sm px-3">
+            <i class="bi bi-send-fill" aria-hidden="true"></i> Enviar
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <section class="surface" data-pages="mercados" aria-labelledby="spread-radar-title" hidden>
+      <div class="surface-head">
+        <div>
+          <h2 id="spread-radar-title">Radar de spreads</h2>
+          <p>Catálogo de MT5 ordenado por spread relativo, de menor a mayor.</p>
+        </div>
+        <button class="btn btn-terminal btn-sm" id="spread-radar-refresh" type="button" disabled>Comparar spreads</button>
+      </div>
+      <div class="p-3">
+        <p class="small mb-2" id="spread-radar-status" role="status">Conecta MetaTrader 5 para consultar el catálogo.</p>
+        <div id="spread-radar-results" hidden>
+          <div class="row g-2 align-items-start mb-2">
+            <div class="col-12 col-md-4">
+              <label class="form-label small" for="spread-radar-filter">Buscar símbolo del bróker</label>
+              <input class="form-control form-control-sm" id="spread-radar-filter" type="search">
+            </div>
+            <div class="col-12 col-md-3">
+              <label class="form-label small" for="spread-radar-max">Spread máximo (pb)</label>
+              <input class="form-control form-control-sm" id="spread-radar-max" type="number"
+                     min="0" step="any" aria-describedby="spread-radar-max-help">
+              <div id="spread-radar-max-help" class="form-text">Vacío para incluir cualquier spread.</div>
+            </div>
+            <div class="col-12 col-md d-flex align-self-md-center flex-wrap gap-2">
+              <button class="btn btn-terminal btn-sm" id="spread-radar-batch" type="button">Analizar resultados filtrados</button>
+              <button class="btn btn-outline-secondary btn-sm" id="spread-radar-cancel" type="button" hidden>Cancelar análisis</button>
+            </div>
+          </div>
+          <p class="small mb-2" id="spread-radar-progress" role="status" hidden></p>
+          <div class="table-responsive" tabindex="0" role="region" aria-label="Comparación de spreads">
+            <table class="table panel-table mb-2">
+              <thead>
+                <tr>
+                  <th scope="col">Símbolo</th>
+                  <th scope="col">Bid</th>
+                  <th scope="col">Ask</th>
+                  <th scope="col" aria-sort="ascending">Spread (pb)</th>
+                  <th scope="col">Spread / ATR</th>
+                  <th scope="col">Estructura</th>
+                  <th scope="col">Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="spread-radar-rows"></tbody>
+            </table>
+          </div>
+          <p class="small text-muted mb-2" id="spread-radar-count" role="status"></p>
+          <button class="btn btn-outline-secondary btn-sm" id="spread-radar-more" type="button" hidden>Ver más</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- FILA 3: POSICIONES ABIERTAS Y VIGILANCIA 1:2 CADA 3 SEGUNDOS -->
+    <section class="surface positions-card" data-pages="resumen posiciones" aria-labelledby="positions-title">
+      <div class="surface-head">
+        <div>
+          <h2 id="positions-title">Posiciones Abiertas y Vigilancia Dinámica 1:2</h2>
+          <p>Al alcanzar +2R, el Candado 1:2 busca mover el SL a +1.2R y seguir la estructura M5 con ATR.</p>
+        </div>
+        <div class="d-flex align-items-center flex-wrap gap-2">
+          <span id="positions-total" class="count-badge" hidden></span>
+          <button type="button" id="run-manager-btn" class="btn btn-outline-secondary btn-sm">
+            <i class="bi bi-shield-lock" aria-hidden="true"></i> Verificar SL 1:2 ahora
+          </button>
+          <button type="button" id="close-all-btn" class="btn btn-outline-danger btn-sm" hidden>
+            <i class="bi bi-x-octagon-fill" aria-hidden="true"></i> Cerrar Todo
+          </button>
+        </div>
+      </div>
+      <div id="positions-empty" class="small-empty"><i class="bi bi-briefcase" aria-hidden="true"></i><p>Conecta MT5 para supervisar tus operaciones activas.</p></div>
+      <div class="table-responsive" id="positions-table" tabindex="0" role="region" aria-label="Tabla de posiciones abiertas" hidden>
+        <table class="table panel-table mb-0">
+          <thead>
+            <tr>
+              <th scope="col">Activo</th>
+              <th scope="col">Dirección</th>
+              <th scope="col">Lotes</th>
+              <th scope="col">Entrada</th>
+              <th scope="col">Actual</th>
+              <th scope="col">Stop Loss</th>
+              <th scope="col">Take Profit</th>
+              <th scope="col">Protección 1:2</th>
+              <th scope="col">PnL</th>
+              <th scope="col">Acción</th>
+            </tr>
+          </thead>
+          <tbody id="position-rows"></tbody>
+        </table>
+      </div>
+      <p id="positions-warning" class="inline-note" hidden><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Atención: Hay posiciones abiertas sin Stop Loss configurado en MT5.</p>
+      <div id="guardian-actions-box" class="px-3 pb-3 pt-2 border-top" hidden>
+        <div class="small text-muted fw-semibold mb-1"><i class="bi bi-lightning-charge-fill text-warning" aria-hidden="true"></i> Bitácora en Vivo del Gestor Dinámico 1:2:</div>
+        <div id="guardian-actions-list" class="small"></div>
+      </div>
+    </section>
+
+    <!-- FILA 4: RADAR MACRO DEL ORO (DXY · US10Y · VIX · NOTICIAS) + RED NEURONAL Y SALA DE DEBATE -->
+    <section class="row g-3" data-pages="resumen agentes">
+      <!-- RADAR MACRO -->
+      <div class="col-12">
+        <article class="surface" id="macro-radar-card">
+          <div class="surface-head">
+            <div>
+              <h2>Radar Macroeconómico del Oro (XAUUSD) y Correlaciones</h2>
+              <p id="macro-alignment-summary">Monitoreo continuo de Índice Dólar (DXY), Bonos del Tesoro 10Y (US10Y), Volatilidad (VIX) y Noticias</p>
+            </div>
+            <span id="macro-gold-bias-badge" class="count-badge">Sesgo Oro: Calculando…</span>
+          </div>
+          <div class="row row-cols-1 row-cols-sm-2 row-cols-xl-4 g-3 p-3" id="macro-radar-cards">
+            <div class="col">
+              <div class="macro-tile">
+                <div class="d-flex justify-content-between align-items-center">
+                  <strong class="small">DXY (Índice Dólar)</strong>
+                  <span id="macro-dxy-effect" class="badge text-bg-secondary">NEUTRAL</span>
+                </div>
+                <div class="fs-5 fw-bold mt-2" id="macro-dxy-value">—</div>
+                <div class="small text-muted mt-1" id="macro-dxy-note">Fuerza global del USD frente a XAUUSD</div>
+              </div>
+            </div>
+            <div class="col">
+              <div class="macro-tile">
+                <div class="d-flex justify-content-between align-items-center">
+                  <strong class="small">Bonos EE.UU. 10Y</strong>
+                  <span id="macro-us10y-effect" class="badge text-bg-secondary">NEUTRAL</span>
+                </div>
+                <div class="fs-5 fw-bold mt-2" id="macro-us10y-value">—</div>
+                <div class="small text-muted mt-1" id="macro-us10y-note">Rendimiento US10Y (^TNX)</div>
+              </div>
+            </div>
+            <div class="col">
+              <div class="macro-tile">
+                <div class="d-flex justify-content-between align-items-center">
+                  <strong class="small">VIX (Volatilidad / Refugio)</strong>
+                  <span id="macro-vix-effect" class="badge text-bg-secondary">NEUTRAL</span>
+                </div>
+                <div class="fs-5 fw-bold mt-2" id="macro-vix-value">—</div>
+                <div class="small text-muted mt-1" id="macro-vix-note">Flujo hacia refugio seguro</div>
+              </div>
+            </div>
+            <div class="col">
+              <div class="macro-tile">
+                <div class="d-flex justify-content-between align-items-center">
+                  <strong class="small">Radar de Noticias</strong>
+                  <span id="macro-news-semaphore" class="badge text-bg-success">ACTIVO</span>
+                </div>
+                <div class="small fw-semibold mt-2" id="macro-news-headline">Monitoreando eventos Fed, CPI, NFP y Crudo</div>
+                <div class="small text-muted mt-1" id="macro-news-note">Catalizador de volatilidad en vivo</div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- TABLA DE ESCANEO MULTIMERCADO + NODOS NEURONALES -->
+      <div class="col-12 col-xl-7">
+        <article class="surface h-100">
+          <div class="surface-head">
+            <div>
+              <h2>Escáner Automático Multimercado y Director Supremo</h2>
+              <p id="agent-time">Escaneando automáticamente cada 12 s: Oro, Nasdaq, Petróleo (Solo Venta), Forex y BTC</p>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+              <span id="agent-mode" class="count-badge" hidden></span>
+              <button type="button" id="run-agents-btn" class="btn btn-terminal btn-sm">
+                <i class="bi bi-broadcast" aria-hidden="true"></i> Escanear Ahora
+              </button>
+            </div>
+          </div>
+
+          <div class="row row-cols-2 row-cols-md-3 g-2 p-3 pb-2" id="committee-cards">
+            <div class="col"><div class="node-pill-card">
+              <div class="d-flex justify-content-between small"><strong>MacroRadar</strong><span class="text-info fw-bold">ACTIVO</span></div>
+              <div class="small text-muted">DXY · US10Y · VIX · Noticias</div>
+            </div></div>
+            <div class="col"><div class="node-pill-card">
+              <div class="d-flex justify-content-between small"><strong>BullHunter</strong><span class="gain fw-bold">ACTIVO</span></div>
+              <div class="small text-muted">Liquidez y Compras EMAs</div>
+            </div></div>
+            <div class="col"><div class="node-pill-card">
+              <div class="d-flex justify-content-between small"><strong>BearCritic</strong><span class="loss fw-bold">ACTIVO</span></div>
+              <div class="small text-muted">Ventas, Techos y Petróleo</div>
+            </div></div>
+            <div class="col"><div class="node-pill-card">
+              <div class="d-flex justify-content-between small"><strong>Cruce Multi-Factor</strong><span class="text-primary fw-bold">PYTHON</span></div>
+              <div class="small text-muted">Ponderación Técnico vs Macro (0 tok)</div>
+            </div></div>
+            <div class="col"><div class="node-pill-card">
+              <div class="d-flex justify-content-between small"><strong>RiskSentinel</strong><span class="text-primary fw-bold">ACTIVO</span></div>
+              <div class="small text-muted">Lote 2% y Candado 1:2</div>
+            </div></div>
+            <div class="col"><div class="node-pill-card">
+              <div class="d-flex justify-content-between small"><strong>Director Supremo</strong><span class="text-warning fw-bold">CIO</span></div>
+              <div class="small text-muted">Decisión Final Precio A→B</div>
+            </div></div>
+          </div>
+
+          <p id="agent-warning" class="inline-note" hidden></p>
+          <p id="catalog-scan" class="small" aria-live="polite"></p>
+          <h3>Señales del radar CFD</h3>
+          <div id="radar-skill-reviews" class="small" aria-live="polite"></div>
+          <div class="table-responsive" id="agent-table" tabindex="0" role="region" aria-label="Tabla de mercados escaneados" hidden>
+            <table class="table panel-table mb-0">
+              <thead>
+                <tr>
+                  <th scope="col">Activo</th>
+                  <th scope="col">Señal</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Decisión IA</th>
+                  <th scope="col">Consenso</th>
+                  <th scope="col">Tendencia H1</th>
+                  <th scope="col">RSI / Spread</th>
+                  <th scope="col">Cambio estructural</th>
+                  <th scope="col">Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="agent-rows"></tbody>
+            </table>
+          </div>
+          <div class="small-empty" id="agent-empty">
+            <i class="bi bi-cpu" aria-hidden="true"></i>
+            <p>Conecta MetaTrader 5 o pulsa "Escanear Ahora" para iniciar el debate en tiempo real.</p>
+          </div>
+        </article>
+      </div>
+
+      <!-- SALA DE DEBATE EN DIRECTO + PASE AL GESTOR DE RIESGO -->
+      <div class="col-12 col-xl-5">
+        <article class="surface h-100" id="debate-card" hidden>
+          <div class="surface-head">
+            <div>
+              <h2 id="debate-title">Auditoría Cuantitativa Multi-Factor (Capa 0)</h2>
+              <p id="debate-subtitle">Evaluación determinista cada 12s (0 tokens); los gatillos aprobados pasan al Comité Real Antigravity CLI</p>
+            </div>
+            <span id="debate-verdict-badge" class="count-badge"></span>
+          </div>
+
+          <div class="px-3 pt-3">
+            <div class="d-flex justify-content-between small mb-1">
+              <span class="gain fw-bold" id="tug-bull-label">Alcistas 50%</span>
+              <span class="loss fw-bold" id="tug-bear-label">Bajistas 50%</span>
+            </div>
+            <div class="tug-bar mb-3">
+              <div id="tug-bull-bar" class="tug-bull" style="width: 50%"></div>
+              <div id="tug-bear-bar" class="tug-bear" style="width: 50%"></div>
+            </div>
+          </div>
+
+          <div id="debate-messages" class="px-3 d-flex flex-column gap-2" style="max-height: 410px; overflow-y: auto;"></div>
+
+          <!-- PASE DIRECTO AL GESTOR DE RIESGO 2% -->
+          <div class="p-3 m-3 rounded border bg-body-tertiary" id="debate-risk-handoff">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-2">
+              <strong class="small">Pase al Gestor de Riesgo (2% + Candado 1:2)</strong>
+              <span id="debate-pass-badge" class="badge text-bg-secondary">—</span>
+            </div>
+            <div class="small text-muted mb-2" id="debate-pass-subtitle">Niveles calculados para la estructura actual</div>
+            <div class="row row-cols-2 g-2 small mb-2">
+              <div class="col"><div class="blueprint-tile"><span class="tile-label">Entrada</span><span class="tile-val" id="pass-entry-price">—</span></div></div>
+              <div class="col"><div class="blueprint-tile tile-lot"><span class="tile-label">Lote Exacto 2%</span><span class="tile-val" id="pass-lot-size">—</span></div></div>
+              <div class="col"><div class="blueprint-tile tile-sl"><span class="tile-label">SL Estructural</span><span class="tile-val" id="pass-sl-price">—</span></div></div>
+              <div class="col"><div class="blueprint-tile tile-lock"><span class="tile-label">Candado 1:2 (+2R → SL +1.2R)</span><span class="tile-val" id="pass-lock-1-2">—</span></div></div>
+              <div class="col-12"><div class="blueprint-tile tile-tp"><span class="tile-label">Take Profit (Dejar Correr)</span><span class="tile-val" id="pass-tp-price">—</span></div></div>
+            </div>
+            <div class="d-flex flex-wrap gap-2 pt-1">
+              <button type="button" id="debate-exec-mt5-btn" class="btn btn-execute-cta btn-sm flex-grow-1">
+                <i class="bi bi-lightning-fill" aria-hidden="true"></i> Ejecutar Esta Entrada en MT5 (2%)
+              </button>
+              <button type="button" id="debate-open-risk-btn" class="btn btn-outline-secondary btn-sm">
+                <i class="bi bi-sliders" aria-hidden="true"></i> Editar en Ticket
+              </button>
+            </div>
+            <div id="debate-pass-result" class="alert mt-2 mb-0 py-2 px-3 small" role="status" hidden></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- FILA 5: PERFILES MULTI-MODELO, MAPA DE CALOR INSTITUCIONAL Y APRENDIZAJE QUANTCOACH -->
+    <section class="row g-3" data-pages="resumen agentes inteligencia" id="ai-intelligence-section" aria-label="Perfiles IA, Mapa de Calor Institucional y Aprendizaje Continuo">
+      <!-- TARJETA A: PERFILES MULTI-MODELO Y RESPALDO ANTHROPIC -->
+      <div class="col-12 col-xl-5">
+        <article class="surface h-100 d-flex flex-column">
+          <div class="surface-head">
+            <div>
+              <h2>Perfiles Multi-Modelo y Respaldo Anthropic</h2>
+              <p id="ai-profile-desc">Enrutamiento por rol con respaldo automático a Gemini ante límite de cuota Anthropic</p>
+            </div>
+            <span id="ai-profile-tier-badge" class="count-badge">Cargando…</span>
+          </div>
+
+          <div class="p-3 d-flex flex-column gap-3 flex-grow-1">
+            <!-- 3 BOTONES DIRECTOS DE PERFIL -->
+            <div class="profile-pill-group" role="group" aria-label="Seleccionar perfil multi-modelo">
+              <button type="button" class="btn profile-pill-btn" data-profile="francotirador" aria-pressed="false">
+                <span class="profile-pill-title">Francotirador</span>
+                <span class="profile-pill-sub">Máxima precisión</span>
+              </button>
+              <button type="button" class="btn profile-pill-btn" data-profile="institucional" aria-pressed="false">
+                <span class="profile-pill-title">Institucional</span>
+                <span class="profile-pill-sub">Equilibrado</span>
+              </button>
+              <button type="button" class="btn profile-pill-btn" data-profile="ahorro" aria-pressed="false">
+                <span class="profile-pill-title">Ahorro</span>
+                <span class="profile-pill-sub">Rápido · Bajo consumo</span>
+              </button>
+            </div>
+
+            <!-- CONTROLES DE HORARIO Y RESPALDO ANTHROPIC -->
+            <div class="ai-control-bar">
+              <div class="ai-control-field">
+                <label for="ai-session-mode" class="form-label small fw-semibold mb-1">Horario Operativo</label>
+                <select id="ai-session-mode" class="form-select form-select-sm">
+                  <option value="london_ny_btc24">Londres/NY + BTC 24h</option>
+                  <option value="24h">24 horas</option>
+                </select>
+              </div>
+              <div class="ai-control-field ai-control-toggle-wrap">
+                <span class="form-label small fw-semibold mb-1 d-block">Resiliencia Anthropic (Claude)</span>
+                <button type="button" id="anthropic-fallback-btn" class="btn btn-sm anthropic-toggle-btn w-100" data-exhausted="false">
+                  <span class="anthropic-dot" aria-hidden="true"></span>
+                  <span id="anthropic-fallback-label">Estado Claude (Anthropic): Activo · Activar Respaldo Gemini</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="ai-meta-strip small text-muted" id="ai-profile-meta">Sincronizando configuración de perfiles…</div>
+
+            <!-- TABLA COMPACTA DE LOS 7 ROLES -->
+            <div class="table-responsive ai-roles-table-wrap" tabindex="0" role="region" aria-label="Tabla de modelos asignados por rol">
+              <table class="table panel-table table-compact mb-0">
+                <thead>
+                  <tr>
+                    <th scope="col">Rol</th>
+                    <th scope="col">Modelo Efectivo</th>
+                    <th scope="col">Estado</th>
+                  </tr>
+                </thead>
+                <tbody id="ai-roles-rows">
+                  <tr>
+                    <td colspan="3" class="text-muted text-center py-3">Cargando roles de IA…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- TARJETA B: MAPA DE CALOR INSTITUCIONAL (NASDAQ BIG-TECH + LIQUIDEZ & RÉGIMEN) -->
+      <div class="col-12 col-xl-7">
+        <article class="surface h-100 d-flex flex-column">
+          <div class="surface-head">
+            <div>
+              <h2>Mapa de Calor Institucional (Nasdaq Big-Tech + Liquidez &amp; Régimen)</h2>
+              <p id="heatmap-nasdaq-summary">Líderes del Nasdaq (8 Big-Tech) y niveles PDH/PDL, Volume POC, FVG y Régimen</p>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <span id="heatmap-session-badge" class="count-badge">Sesión: —</span>
+              <button type="button" id="refresh-intelligence-btn" class="btn btn-outline-secondary btn-sm" title="Actualizar Mapa de Calor e IA" aria-label="Actualizar Mapa de Calor e IA">
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="p-3 pb-2">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+              <span class="ai-subhead">Nasdaq Big-Tech (8 Líderes)</span>
+              <span id="heatmap-nasdaq-stats" class="small text-muted">Cargando cotizaciones…</span>
+            </div>
+            <div id="nasdaq-heatmap-grid" class="heatmap-grid mb-3" aria-label="Cuadrícula de calor Nasdaq Big-Tech">
+              <div class="heatmap-tile tone-flat"><span class="heatmap-ticker">—</span><span class="heatmap-pct">Cargando…</span></div>
+            </div>
+
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-1">
+              <span class="ai-subhead">Liquidez Institucional y Régimen (7 Activos MT5)</span>
+              <span id="heatmap-updated-at" class="small text-muted"></span>
+            </div>
+          </div>
+
+          <div id="heatmap-assets-empty" class="small-empty">
+            <i class="bi bi-layers" aria-hidden="true"></i>
+            <p>Conecta MetaTrader 5 para calcular Régimen de Mercado, PDH/PDL, Volume POC y FVG en vivo.</p>
+          </div>
+
+          <div class="table-responsive flex-grow-1" id="heatmap-assets-table" tabindex="0" role="region" aria-label="Tabla de liquidez y régimen por activo MT5" hidden>
+            <table class="table panel-table table-compact mb-0">
+              <thead>
+                <tr>
+                  <th scope="col">Activo</th>
+                  <th scope="col">Régimen de Mercado</th>
+                  <th scope="col">PDH / PDL</th>
+                  <th scope="col">Volume POC</th>
+                  <th scope="col">FVG</th>
+                  <th scope="col">Calor</th>
+                </tr>
+              </thead>
+              <tbody id="heatmap-assets-rows"></tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+
+      <!-- TARJETA C: APRENDIZAJE CONTINUO (QUANTCOACH · DUCKDB) Y COLA DE GATILLOS -->
+      <div class="col-12">
+        <article class="surface">
+          <div class="surface-head">
+            <div>
+              <h2>Aprendizaje Continuo (QuantCoach · DuckDB) y Cola de Gatillos</h2>
+              <p>Histórico real de cierres MT5 (Magic #998877), lecciones activas del entrenador y alertas en <code>alert_queue.json</code></p>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <span id="learning-closed-badge" class="count-badge">0 cerradas</span>
+              <span id="alerts-pending-badge" class="count-badge">0 gatillos pendientes</span>
+            </div>
+          </div>
+
+          <div class="p-3">
+            <div class="row g-3">
+              <!-- RESUMEN DUCKDB + LECCIONES -->
+              <div class="col-12 col-lg-7 d-flex flex-column gap-3">
+                <div class="row row-cols-2 row-cols-sm-4 g-2">
+                  <div class="col">
+                    <div class="learning-kpi-tile">
+                      <span class="tile-label">Trades Cerrados</span>
+                      <span class="tile-val" id="learning-total-closed">0</span>
+                    </div>
+                  </div>
+                  <div class="col">
+                    <div class="learning-kpi-tile">
+                      <span class="tile-label">Win Rate</span>
+                      <span class="tile-val" id="learning-win-rate">0.0%</span>
+                    </div>
+                  </div>
+                  <div class="col">
+                    <div class="learning-kpi-tile">
+                      <span class="tile-label">Ganadas / Perdidas</span>
+                      <span class="tile-val" id="learning-wl">0G / 0P</span>
+                    </div>
+                  </div>
+                  <div class="col">
+                    <div class="learning-kpi-tile">
+                      <span class="tile-label">Neto Cerrado</span>
+                      <span class="tile-val" id="learning-net-profit">0,00 USD</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="ai-subhead"><i class="bi bi-mortarboard" aria-hidden="true"></i> Lecciones Aprendidas Activas (QuantCoach)</span>
+                    <span id="learning-lessons-count" class="small text-muted">0 reglas</span>
+                  </div>
+                  <div id="learning-lessons-list" class="d-flex flex-column gap-2">
+                    <div class="small text-muted">Cargando memoria de lecciones…</div>
+                  </div>
+                </div>
+
+                <div id="learning-recent-wrap" hidden>
+                  <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="ai-subhead">Últimas Operaciones Cerradas (DuckDB)</span>
+                  </div>
+                  <div class="table-responsive ai-roles-table-wrap">
+                    <table class="table panel-table table-compact mb-0">
+                      <thead>
+                        <tr>
+                          <th scope="col">Activo</th>
+                          <th scope="col">Dir.</th>
+                          <th scope="col">Resultado</th>
+                          <th scope="col">PnL USD</th>
+                          <th scope="col">Sesión</th>
+                        </tr>
+                      </thead>
+                      <tbody id="learning-recent-rows"></tbody>
+                    </table>
                   </div>
                 </div>
               </div>
-              <div class="chart-footer"><span><i class="bi bi-clock" aria-hidden="true"></i> Velas disponibles · UTC</span>
-                <button type="button" id="reset-chart" class="btn btn-link" hidden>Restablecer zoom</button>
-              </div>
-            </article>
-          </div>
 
-          <div class="col-12 col-md-4">
-            <article class="surface card watch-card">
-              <div class="surface-head">
-                <div><h2>En seguimiento</h2><p>Cotizaciones de tu bróker</p></div>
-                <button class="btn icon-button add-symbol" id="edit-watch" type="button" aria-label="Editar mercados"
-                        title="Editar mercados" data-bs-toggle="modal" data-bs-target="#watch-modal"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+              <!-- AUDITORÍAS REALES ANTIGRAVITY CLI -->
+              <div class="col-12 col-lg-5 d-flex flex-column gap-2">
+                <div class="d-flex justify-content-between align-items-center">
+                  <span class="ai-subhead"><i class="bi bi-terminal-fill" aria-hidden="true"></i> Veredictos Reales Antigravity CLI</span>
+                  <span class="small text-muted"><code>agy.exe</code> por gatillo</span>
+                </div>
+                <div id="learning-alerts-list" class="d-flex flex-column gap-2">
+                  <div class="small text-muted">Esperando próximo gatillo de alta convicción para auditoría CLI…</div>
+                </div>
+                <div id="learning-alerts-history-wrap" class="mt-2" hidden>
+                  <span class="ai-subhead d-block mb-1">Historial Reciente de Gatillos</span>
+                  <div id="learning-alerts-history" class="d-flex flex-column gap-1"></div>
+                </div>
               </div>
-              <div class="watch-header"><span>Símbolo</span><span>Precio bid</span></div>
-              <div id="watch-list" class="watch-list">
-                <div class="small-empty"><i class="bi bi-binoculars" aria-hidden="true"></i><p>Conecta MT5 para agregar instrumentos.</p></div>
-              </div>
-              <div class="watch-footer" id="watch-detail">Cuando elijas un símbolo verás el ask y el spread.</div>
-            </article>
+            </div>
           </div>
-        </section>
+        </article>
+      </div>
+    </section>
 
-        <section class="surface card positions-card" data-pages="resumen posiciones" aria-labelledby="positions-title">
-          <div class="surface-head"><div><h2 id="positions-title">Posiciones abiertas</h2><p>Exposición de la cuenta conectada</p></div>
-            <span id="positions-total" class="count-badge" hidden></span></div>
-          <div id="positions-empty" class="small-empty"><i class="bi bi-briefcase" aria-hidden="true"></i><p>Conecta MT5 para consultar tus posiciones.</p></div>
-          <div class="table-responsive" id="positions-table" tabindex="0" role="region" aria-label="Tabla de posiciones abiertas" hidden>
-            <table class="table panel-table mb-0">
-              <thead><tr><th scope="col">Símbolo</th><th scope="col">Dirección</th><th scope="col">Lotes</th>
-                <th scope="col">Entrada</th><th scope="col">Precio actual</th><th scope="col">SL</th>
-                <th scope="col">TP</th><th scope="col">Resultado</th></tr></thead>
-              <tbody id="position-rows"></tbody>
+    <!-- CALENDARIO DE RENTABILIDAD DIARIA (PNL % POR DÍA Y OPERACIONES) -->
+    <section class="surface mb-3" data-pages="resumen calendario" id="pnl-calendar-section" aria-labelledby="pnl-calendar-title">
+      <div class="surface-head">
+        <div>
+          <h2 id="pnl-calendar-title">Calendario de Rentabilidad Diaria (% y USD por Día)</h2>
+          <p>Haz clic en cualquier día para ver el detalle de todas las operaciones puestas, porcentaje diario y resumen semanal</p>
+        </div>
+        <div class="d-flex align-items-center flex-wrap gap-2">
+          <div class="btn-group btn-group-sm" role="group" aria-label="Filtro de operaciones del calendario">
+            <button type="button" class="btn btn-terminal cal-scope-btn" data-scope="nexus" aria-pressed="true">Solo Nexus</button>
+            <button type="button" class="btn btn-outline-secondary cal-scope-btn" data-scope="all" aria-pressed="false">Toda la Cuenta</button>
+          </div>
+          <div class="btn-group btn-group-sm" role="group" aria-label="Navegación de mes">
+            <button type="button" id="cal-prev-month" class="btn btn-outline-secondary" title="Mes anterior" aria-label="Mes anterior"><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
+            <button type="button" id="cal-month-label" class="btn btn-outline-secondary fw-semibold px-3" title="Volver al mes actual">—</button>
+            <button type="button" id="cal-next-month" class="btn btn-outline-secondary" title="Mes siguiente" aria-label="Mes siguiente"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="p-3 d-flex flex-column gap-3">
+        <!-- KPIs DIARIO Y MENSUAL -->
+        <div class="row row-cols-2 row-cols-lg-4 g-2">
+          <div class="col">
+            <div class="cal-kpi-box">
+              <span class="tile-label">Rendimiento de Hoy (Cerrado + Vivo)</span>
+              <strong id="cal-today-val" class="cal-kpi-val">—</strong>
+              <small id="cal-today-sub" class="text-muted">Sin actividad hoy</small>
+            </div>
+          </div>
+          <div class="col">
+            <div class="cal-kpi-box">
+              <span class="tile-label">Rentabilidad del Mes</span>
+              <strong id="cal-month-val" class="cal-kpi-val">—</strong>
+              <small id="cal-month-sub" class="text-muted">Acumulado cerrado</small>
+            </div>
+          </div>
+          <div class="col">
+            <div class="cal-kpi-box">
+              <span class="tile-label">Acierto y Profit Factor</span>
+              <strong id="cal-pf-val" class="cal-kpi-val">—</strong>
+              <small id="cal-pf-sub" class="text-muted">Ganadas / Perdidas</small>
+            </div>
+          </div>
+          <div class="col">
+            <div class="cal-kpi-box">
+              <span class="tile-label">Días Ganadores / Mejor Día</span>
+              <strong id="cal-days-val" class="cal-kpi-val">—</strong>
+              <small id="cal-best-sub" class="text-muted">—</small>
+            </div>
+          </div>
+        </div>
+
+        <!-- CUADRÍCULA MENSUAL (LUN - DOM + TOTAL SEMANAL) -->
+        <div class="cal-grid-wrap">
+          <div class="cal-weekdays" aria-hidden="true">
+            <div>Lun</div><div>Mar</div><div>Mié</div><div>Jue</div><div>Vie</div><div>Sáb</div><div>Dom</div><div class="cal-week-head">Semana</div>
+          </div>
+          <div id="cal-grid-body" class="cal-grid-body">
+            <div class="text-center text-muted small py-4">Cargando calendario de rentabilidad…</div>
+          </div>
+        </div>
+
+        <!-- DETALLE DE OPERACIONES DEL DÍA SELECCIONADO -->
+        <div class="cal-day-detail" id="cal-day-detail">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+            <div>
+              <strong id="cal-detail-title" class="small">Detalle del Día</strong>
+              <span id="cal-detail-sub" class="small text-muted ms-2">Selecciona un día del calendario</span>
+            </div>
+            <span id="cal-detail-badge" class="count-badge">—</span>
+          </div>
+          <div id="cal-detail-empty" class="small text-muted py-2">No hubo operaciones registradas en este día.</div>
+          <div class="table-responsive ai-roles-table-wrap" id="cal-detail-table-wrap" hidden>
+            <table class="table panel-table table-compact mb-0">
+              <thead>
+                <tr>
+                  <th scope="col">Ticket</th>
+                  <th scope="col">Activo</th>
+                  <th scope="col">Dir.</th>
+                  <th scope="col">Lotes</th>
+                  <th scope="col">Entrada → Salida</th>
+                  <th scope="col">Origen</th>
+                  <th scope="col">Hora Cierre</th>
+                  <th scope="col">PnL</th>
+                  <th scope="col">% Día</th>
+                </tr>
+              </thead>
+              <tbody id="cal-detail-rows"></tbody>
             </table>
           </div>
-          <p id="positions-warning" class="inline-note" hidden><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Hay posiciones sin stop loss informado por MT5.</p>
-        </section>
+        </div>
+      </div>
+    </section>
 
-        <section class="row g-3" data-pages="riesgo" hidden>
-          <div class="col-12 col-md-5">
-            <article class="surface card risk-target">
-              <i class="bi bi-shield-check" aria-hidden="true"></i>
-              <h2>Objetivo de riesgo / beneficio</h2>
-              <div class="ratio-number">1 <span>:</span> 2</div>
-              <p>Objetivo de diseño para el gestor de operaciones.</p>
-            </article>
-          </div>
-          <div class="col-12 col-md-7">
-            <article class="surface card h-100">
-              <div class="surface-head"><div><h2>Reglas de gestión</h2><p>Pendientes de validar en el gestor</p></div></div>
-              <dl class="detail-list">
-                <div><dt>Lotaje</dt><dd>Según el riesgo elegido, la distancia al SL y el paso de volumen del bróker.</dd></div>
-                <div><dt>Stop loss y take profit</dt><dd>Definir cuándo ajustar la protección y extender el objetivo.</dd></div>
-                <div><dt>Límites de cuenta</dt><dd>Validar la pérdida diaria y la exposición acumulada.</dd></div>
-              </dl>
-            </article>
-          </div>
-        </section>
+    <!-- CONFIGURACIÓN DEL SISTEMA -->
+    <section class="surface" data-pages="configuracion" hidden>
+      <div class="surface-head"><div><h2>Estado del Sistema y Terminales MT5</h2><p>Configuración dual DEMO / REAL y motores activos</p></div></div>
+      <dl class="detail-list settings-list">
+        <div><dt>Servidor Conectado</dt><dd id="settings-server">—</dd></div>
+        <div><dt>Modo de Cuenta</dt><dd id="settings-account">—</dd></div>
+        <div><dt>Apalancamiento</dt><dd id="settings-leverage">—</dd></div>
+        <div><dt>Gestor Dinámico 1:2</dt><dd>Al alcanzar +2R, intenta situar el SL en +1.2R y seguir la estructura M5 con ATR.</dd></div>
+        <div><dt>Escáner Multi-Agente</dt><dd>Activo cada 12 segundos (Oro, Nasdaq, Petróleo Solo Venta, EURUSD, GBPUSD, USDJPY, BTCUSD)</dd></div>
+        <div><dt>Servidor MCP</dt><dd><code>src/mcp/mt5_server.py</code> operativo</dd></div>
+      </dl>
+      <div class="settings-actions">
+        <button class="btn btn-terminal" type="button" data-bs-toggle="modal" data-bs-target="#terminal-modal">
+          <i class="bi bi-plug" aria-hidden="true"></i> Cambiar entre Cuenta DEMO y REAL
+        </button>
+      </div>
+    </section>
 
-        <section class="surface card" data-pages="agentes" hidden>
-          <div class="surface-head"><div><h2>Último análisis guardado</h2><p id="agent-time">Buscando captura…</p></div><span id="agent-mode" class="count-badge" hidden></span></div>
-          <p id="agent-warning" class="inline-note" hidden></p>
-          <div class="table-responsive" id="agent-table" tabindex="0" role="region" aria-label="Análisis de los agentes" hidden>
-            <table class="table panel-table mb-0">
-              <thead><tr><th scope="col">Mercado</th><th scope="col">Señal</th><th scope="col">Puntuación</th>
-                <th scope="col">Tendencia H1</th><th scope="col">RSI</th></tr></thead><tbody id="agent-rows"></tbody>
-            </table>
-          </div>
-          <div class="small-empty" id="agent-empty"><i class="bi bi-inboxes" aria-hidden="true"></i><p>No hay análisis guardado disponible.</p></div>
-        </section>
+    <footer class="workspace-footer">
+      <span>Nexus · Arquitectura Multi-Agente + Director Supremo · Riesgo 2% y Candado 1:2</span>
+      <span id="last-update">Actualización en vivo cada 5 s</span>
+    </footer>
+  </main>
 
-        <section class="surface card" data-pages="configuracion" hidden>
-          <div class="surface-head"><div><h2>Conexión y pantalla</h2><p>Preferencias del terminal local</p></div></div>
-          <dl class="detail-list settings-list">
-            <div><dt>Servidor</dt><dd id="settings-server">—</dd></div>
-            <div><dt>Tipo de cuenta</dt><dd id="settings-account">—</dd></div>
-            <div><dt>Apalancamiento</dt><dd id="settings-leverage">—</dd></div>
-            <div><dt>Actualización</dt><dd>Cada 5 segundos con el panel abierto</dd></div>
-            <div><dt>Acceso</dt><dd>Supervisión de solo lectura</dd></div>
-          </dl>
-          <div class="settings-actions"><button class="btn btn-terminal" type="button" data-bs-toggle="modal"
-            data-bs-target="#terminal-modal"><i class="bi bi-plug" aria-hidden="true"></i> Gestionar conexión</button></div>
-        </section>
-
-        <footer class="workspace-footer"><span>Supervisión de solo lectura</span><span id="last-update">Consulta automática · 5 s</span></footer>
-      </main>
-    </div>
-  </div>
-
+  <!-- MODAL CONEXIÓN MT5 -->
   <div class="modal fade" id="terminal-modal" tabindex="-1" aria-labelledby="terminal-title">
-    <div class="modal-dialog modal-dialog-centered modal-fullscreen-sm-down">
+    <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">
-        <div class="modal-header"><h2 class="modal-title fs-5" id="terminal-title">Conexión a MetaTrader 5</h2>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button></div>
+        <div class="modal-header">
+          <h2 class="modal-title fs-5" id="terminal-title">Conexión Dual MetaTrader 5</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
         <form id="terminal-form">
           <div class="modal-body">
-            <label for="terminal-mode" class="form-label">Terminal</label>
+            <label for="terminal-mode" class="form-label fw-semibold">Selecciona el Terminal</label>
             <select class="form-select" name="mode" id="terminal-mode">
-              <option value="DEMO">DEMO</option><option value="REAL">REAL</option>
+              <option value="DEMO">🟢 DEMO (Exness · Pruebas sin riesgo)</option>
+              <option value="REAL">🔴 REAL (Vantage · Cuenta en vivo)</option>
             </select>
-            <p class="form-text mb-0 mt-2">La conexión se comparte entre las pestañas del panel.</p>
+            <p class="form-text mb-0 mt-2">Al conectar, los agentes escanearán automáticamente tus mercados cada 12 segundos.</p>
             <p id="terminal-message" class="form-text mt-3 mb-0" role="status" hidden></p>
           </div>
           <div class="modal-footer">
             <button class="btn btn-outline-secondary" type="button" id="disconnect">Desconectar</button>
-            <button type="submit" class="btn btn-terminal" id="connect">Conectar</button>
+            <button type="submit" class="btn btn-terminal" id="connect">Conectar Ahora</button>
           </div>
         </form>
       </div>
     </div>
   </div>
 
+  <!-- MODAL LISTA DE SEGUIMIENTO -->
   <div class="modal fade" id="watch-modal" tabindex="-1" aria-labelledby="watch-title">
-    <div class="modal-dialog modal-dialog-centered modal-fullscreen-sm-down">
+    <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">
-        <div class="modal-header"><h2 class="modal-title fs-5" id="watch-title">Editar mercados</h2>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button></div>
+        <div class="modal-header">
+          <h2 class="modal-title fs-5" id="watch-title">Seleccionar Instrumentos del Gráfico</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
         <div class="modal-body">
-          <label for="symbol-search" class="form-label">Buscar símbolo</label>
-          <input type="search" id="symbol-search" class="form-control" placeholder="Ej. XAUUSD">
+          <label for="symbol-search" class="form-label">Buscar en el catálogo de tu bróker</label>
+          <input type="search" id="symbol-search" class="form-control mb-2" placeholder="Ej. XAUUSD, USTEC, USOIL, EURUSD">
           <p id="watch-count" class="form-text" role="status"></p>
           <div id="symbol-options" class="symbol-options"></div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
-          <button type="button" class="btn btn-terminal" id="save-watch" disabled>Guardar selección</button>
+          <button type="button" class="btn btn-terminal" id="save-watch" disabled>Guardar Selección</button>
         </div>
       </div>
     </div>
