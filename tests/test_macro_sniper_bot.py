@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -266,8 +267,9 @@ class TestGoldMacroSniperBot(unittest.TestCase):
                 managed_file=Path(tmp) / "sniper_managed.json",
             )
 
-            # Ejecución envía MAGIC_NUMBER_MACRO_SNIPER (998910) y respeta riesgo <= 2.0% en USC
-            exec_res = eng.execute_sniper(action="BUY", risk_pct=2.0)
+            # Ejecución envía MAGIC_NUMBER_MACRO_SNIPER (998910) y respeta riesgo <= 2.0% en USC (aislado del reloj NY rollover)
+            with patch("src.macro_sniper.engine._is_daily_rollover_blackout", return_value=(False, "")):
+                exec_res = eng.execute_sniper(action="BUY", risk_pct=2.0)
             self.assertTrue(exec_res["success"], exec_res.get("error"))
             self.assertEqual(conn.orders_sent[-1]["magic"], MAGIC_NUMBER_MACRO_SNIPER)
             self.assertGreaterEqual(round(exec_res["entry_price"] - exec_res["sl"], 2), 4.80)

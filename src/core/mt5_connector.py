@@ -44,6 +44,7 @@ TIMEFRAMES = {
 MAGIC_NUMBER = 998877  # Identificador único de órdenes algorítmicas Nexus (8000)
 MAGIC_NUMBER_HFT = 998899  # Identificador exclusivo de Nexus HFT Gold Turbo (8020)
 MAGIC_NUMBER_MACRO_SNIPER = 998910  # Identificador exclusivo del Bot Francotirador Macro Oro (8030)
+MAGIC_NUMBER_V4_PRO = 998920  # Identificador exclusivo de Nexus Gold v4+ Institutional Pro (8040)
 _ORDER_LOCK = Lock()
 
 

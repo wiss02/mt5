@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="es" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexus Gold v4+ Institutional Pro · Conciencia Estructural</title>
+  <link rel="stylesheet" href="/assets/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/assets/vendor/bootstrap-icons.min.css">
+  <script defer src="/assets/vendor/bootstrap.bundle.min.js"></script>
+  <script defer src="/assets/plotly.js"></script>
+  <style>
+    body { background: radial-gradient(circle at top right, #1e1633 0%, #090d16 60%); color: #f1f5f9; font-family: system-ui, sans-serif; }
+    .topbar { background: rgba(12, 16, 28, 0.95); border-bottom: 1px solid rgba(168, 85, 247, 0.35); padding: 0.7rem 1.2rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.8rem; }
+    .card-box { background: rgba(15, 22, 36, 0.9); border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 12px; padding: 0.75rem 0.95rem; }
+    .brain-banner { background: linear-gradient(90deg, rgba(168, 85, 247, 0.18), rgba(56, 189, 248, 0.12)); border: 1px solid rgba(168, 85, 247, 0.45); border-radius: 12px; padding: 0.8rem 1.1rem; font-size: 0.98rem; }
+    .lbl { font-size: 0.72rem; text-transform: uppercase; color: #94a3b8; }
+    .val { font-size: 1.2rem; font-weight: 700; }
+    .sub { font-size: 0.76rem; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="d-flex align-items-center gap-3">
+      <span class="badge bg-warning text-dark fs-5 p-2"><i class="bi bi-cpu-fill"></i></span>
+      <div>
+        <div class="fw-bold fs-5 lh-1">Nexus Gold v4+ Institutional Pro <span class="badge bg-info text-dark ms-1">MEJORADO &amp; BLINDADO · PUERTO 8040</span></div>
+        <small class="text-secondary">Flujo Bid/Ask + Aceleración + Muros $10/$50 + Contexto M5/6h + Pirámide Riesgo Cero (&le; 2.0% USD/USC)</small>
+      </div>
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span id="conn-badge" class="badge bg-secondary">Sin conexión MT5</span>
+      <div class="btn-group btn-group-sm">
+        <button id="btn-demo" class="btn btn-outline-success">DEMO (USD)</button>
+        <button id="btn-real" class="btn btn-outline-danger">REAL (USC)</button>
+      </div>
+      <select id="risk-sel" class="form-select form-select-sm w-auto">
+        <option value="0.5">Riesgo 0.5%</option>
+        <option value="1.0">Riesgo 1.0%</option>
+        <option value="1.5">Riesgo 1.5%</option>
+        <option value="2.0" selected>Riesgo 2.0%</option>
+      </select>
+      <button id="btn-auto" class="btn btn-sm btn-outline-warning">Piloto v4+: PAUSA</button>
+      <button id="btn-close-all" class="btn btn-sm btn-danger">Cerrar Oro</button>
+    </div>
+  </header>
+
+  <main class="container-fluid py-3">
+    <div id="notice" class="alert alert-info py-2 d-none"></div>
+
+    <!-- Explicación en vivo en palabras simples: QUÉ ESTÁ VIENDO Y HACIENDO EL BOT -->
+    <div class="brain-banner mb-3">
+      <div class="small text-info fw-bold text-uppercase mb-1"><i class="bi bi-eye-fill me-1"></i> Qué está pensando el bot ahora mismo (en palabras simples):</div>
+      <div id="brain-text" class="fw-semibold">Conecta tu MetaTrader 5 para que el motor v4+ empiece a leer ticks, muros de $10 y estructura real del Oro.</div>
+    </div>
+
+    <div class="row row-cols-2 row-cols-md-3 row-cols-xl-6 g-2 mb-3">
+      <div class="col"><div class="card-box"><div class="lbl">Balance / Cuenta</div><div id="k-bal" class="val">—</div><div id="k-acct" class="sub">Esperando MT5</div></div></div>
+      <div class="col"><div class="card-box"><div class="lbl">Flujo Agresor Bid/Ask</div><div id="k-agg" class="val">—</div><div id="k-acc" class="sub">Aceleración: —</div></div></div>
+      <div class="col"><div class="card-box"><div class="lbl">Próximo Muro $10/$50</div><div id="k-wall" class="val text-warning">—</div><div id="k-wdist" class="sub">Distancia: —</div></div></div>
+      <div class="col"><div class="card-box"><div class="lbl">Contexto M5 / Rango 6h</div><div id="k-m5" class="val">—</div><div id="k-rng" class="sub">Ubicación 6h: —</div></div></div>
+      <div class="col"><div class="card-box"><div class="lbl">Pirámide Riesgo Cero</div><div id="k-pyr" class="val fs-6 text-info">Capa 1 Lista</div><div id="k-slip" class="sub">Slippage medio: $0.00</div></div></div>
+      <div class="col"><div class="card-box"><div class="lbl">Plan SL / TP Seguro</div><div id="k-verdict" class="val">—</div><div id="k-sltp" class="sub">SL/TP: —</div></div></div>
+    </div>
+
+    <div class="row g-3">
+      <div class="col-12 col-xl-8">
+        <div class="card-box">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <span class="fw-semibold">XAUUSD · Gráfico en Vivo + Muro de $10 + SL/TP Estructural</span>
+            <div id="tf-btns" class="btn-group btn-group-sm">
+              <button data-tf="M1" class="btn btn-info active">M1</button>
+              <button data-tf="M5" class="btn btn-outline-secondary">M5</button>
+              <button data-tf="M15" class="btn btn-outline-secondary">M15</button>
+            </div>
+          </div>
+          <div id="chart" style="height: 410px;"></div>
+        </div>
+      </div>
+
+      <div class="col-12 col-xl-4">
+        <div class="card-box mb-3">
+          <div class="fw-semibold mb-2">Disparo Directo / Manual (&le; 2.0%)</div>
+          <div class="d-flex gap-2 mb-2">
+            <button id="b-buy" class="btn btn-success flex-fill fw-bold">BUY ORO</button>
+            <button id="b-auto" class="btn btn-warning text-dark flex-fill fw-bold">DISPARO AUTO</button>
+            <button id="b-sell" class="btn btn-danger flex-fill fw-bold">SELL ORO</button>
+          </div>
+          <div id="pos-list" class="small text-secondary">Sin posiciones abiertas en Oro.</div>
+        </div>
+
+        <div class="card-box">
+          <div class="fw-semibold mb-2">Contador de Escudos v4+ (Por qué filtra o aprueba)</div>
+          <div id="filters-box" class="small text-secondary">Aún sin impulsos evaluados.</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      let tf = "M1";
+      let stCache = null;
+      const $ = (id) => document.getElementById(id);
+      const notify = (m, k = "info") => {
+        const n = $("notice");
+        n.className = `alert alert-${k} py-2`;
+        n.textContent = m;
+        n.classList.remove("d-none");
+        setTimeout(() => n.classList.add("d-none"), 4500);
+      };
+      const post = async (u, b = {}) => {
+        const r = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || d.message || "Error");
+        return d;
+      };
+
+      function render(st) {
+        stCache = st;
+        $("conn-badge").className = `badge ${st.connected ? "bg-success" : "bg-secondary"}`;
+        $("conn-badge").textContent = st.connected ? `MT5 ${st.mode} CONECTADO` : "Sin conexión MT5";
+        const a = st.account || {};
+        $("k-bal").textContent = a.balance !== undefined ? `${a.balance.toFixed(2)} ${a.currency || ""}` : "—";
+        $("k-acct").textContent = st.connected ? `#${a.login || ""} · HWM ${st.telemetry?.high_water_mark || 0}` : "Esperando MT5";
+
+        const of = st.orderflow || {};
+        const dec = st.decision || {};
+        const mc = st.microstructure || {};
+        const wi = dec.wall_info || {};
+
+        $("brain-text").textContent = dec.plain_es || of.reason_es || "Analizando mercado…";
+        $("k-agg").textContent = of.aggressor_ratio ? `${Math.round(of.aggressor_ratio * 100)}% (${of.direction === 1 ? "COMPRA" : of.direction === -1 ? "VENTA" : "NEUTRO"})` : "En calma";
+        $("k-acc").textContent = `Aceleración: ${of.accel_ratio || 0}x · Spread $${of.spread_usd ?? "—"}`;
+        $("k-wall").textContent = wi.next_wall_usd ? `$${wi.next_wall_usd}` : "—";
+        $("k-wdist").textContent = wi.distance_to_wall_usd !== undefined ? `A $${wi.distance_to_wall_usd} (${wi.is_major_50_wall ? "Muro $50" : "Muro $10"})` : "Distancia: —";
+        $("k-m5").textContent = mc.m5_trend ? `${mc.m5_trend} (ADX ${mc.eff_adx || 0})` : "—";
+        $("k-rng").textContent = mc.range_pos_pct !== undefined ? `Rango 6h: ${mc.range_pos_pct}%` : "Ubicación 6h: —";
+        $("k-pyr").textContent = dec.pyramid_note ? dec.pyramid_note.slice(0, 32) : "Capa 1 Lista";
+        $("k-slip").textContent = `Slippage medio: $${st.telemetry?.avg_slippage_usd ?? 0}`;
+        $("k-verdict").textContent = dec.verdict || "HOLD";
+        $("k-sltp").textContent = dec.optimal_sl ? `SL ${dec.optimal_sl} · TP ${dec.optimal_tp}` : "Esperando entrada limpia";
+
+        $("btn-auto").className = `btn btn-sm ${st.auto_trade ? "btn-warning text-dark fw-bold" : "btn-outline-warning"}`;
+        $("btn-auto").textContent = st.auto_trade ? "Piloto v4+: ACTIVO" : "Piloto v4+: PAUSA";
+
+        const pos = st.open_positions || [];
+        $("pos-list").innerHTML = pos.length
+          ? pos.map((p) => `<div class="d-flex justify-content-between py-1 border-bottom border-secondary"><span>#${p.ticket} ${p.type} ${p.volume}L · PnL: <strong>${p.profit}</strong></span></div>`).join("")
+          : "Sin posiciones abiertas en Oro.";
+
+        const fc = Object.entries(st.filter_counts || {}).sort((x, y) => y[1] - x[1]);
+        $("filters-box").innerHTML = fc.length
+          ? fc.map(([k, v]) => `<div class="d-flex justify-content-between py-1 border-bottom border-dark"><span>${k}</span><strong>${v}</strong></div>`).join("")
+          : "Aún sin impulsos evaluados.";
+
+        const ch = st.chart || {};
+        if (ch.connected && ch.candles && ch.candles.length) {
+          const c = ch.candles;
+          const x = c.map((r) => r.time);
+          const shapes = [];
+          const lv = ch.levels || {};
+          const line = (v, col, d) => { if (typeof v === "number") shapes.push({ type: "line", xref: "paper", x0: 0, x1: 1, y0: v, y1: v, line: { color: col, width: 1.4, dash: d } }); };
+          line(lv.optimal_sl, "#ef4444", "dash");
+          line(lv.optimal_tp, "#10b981", "dash");
+          line(lv.next_wall_10, "#f59e0b", "dot");
+          Plotly.react("chart", [
+            { type: "candlestick", x, open: c.map((r) => r.open), high: c.map((r) => r.high), low: c.map((r) => r.low), close: c.map((r) => r.close), name: ch.symbol },
+            { type: "scatter", mode: "lines", x, y: c.map((r) => r.ema9), name: "EMA 9", line: { color: "#38bdf8", width: 1.3 } },
+            { type: "scatter", mode: "lines", x, y: c.map((r) => r.ema21), name: "EMA 21", line: { color: "#a855f7", width: 1.4 } },
+            { type: "scatter", mode: "lines", x, y: c.map((r) => r.vwap), name: "VWAP", line: { color: "#fbbf24", width: 1.4, dash: "dot" } }
+          ], { paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "#090e1a", font: { color: "#cbd5e1", size: 11 }, margin: { l: 40, r: 16, t: 8, b: 26 }, xaxis: { rangeslider: { visible: false } }, yaxis: { side: "right" }, shapes }, { responsive: true, displayModeBar: false });
+        }
+      }
+
+      async function poll() { try { const r = await fetch(`/api/v4/state?period=${tf}`); render(await r.json()); } catch (_) {} }
+      $("btn-demo").onclick = async () => { try { notify((await post("/api/terminal", { mode: "DEMO" })).message, "success"); poll(); } catch (e) { notify(e.message, "danger"); } };
+      $("btn-real").onclick = async () => { try { notify((await post("/api/terminal", { mode: "REAL" })).message, "success"); poll(); } catch (e) { notify(e.message, "danger"); } };
+      $("btn-auto").onclick = async () => { try { notify((await post("/api/v4/auto_trade", { enabled: !(stCache && stCache.auto_trade), risk_pct: Number($("risk-sel").value) })).message, "warning"); poll(); } catch (e) { notify(e.message, "danger"); } };
+      $("btn-close-all").onclick = async () => { try { notify((await post("/api/v4/close", { all: true })).message, "danger"); poll(); } catch (e) { notify(e.message, "danger"); } };
+      const fire = async (act) => { try { const r = await post("/api/v4/execute", { action: act, risk_pct: Number($("risk-sel").value) }); notify(`Orden #${r.ticket} ejecutada (${r.action} ${r.volume}L).`, "success"); poll(); } catch (e) { notify(e.message, "danger"); } };
+      $("b-buy").onclick = () => fire("BUY");
+      $("b-auto").onclick = () => fire("AUTO");
+      $("b-sell").onclick = () => fire("SELL");
+      $("tf-btns").querySelectorAll("button").forEach((b) => { b.onclick = () => { tf = b.dataset.tf; $("tf-btns").querySelectorAll("button").forEach((x) => x.className = `btn ${x === b ? "btn-info active" : "btn-outline-secondary"}`); poll(); }; });
+      poll();
+      setInterval(poll, 1200);
+    })();
+  </script>
+</body>
+</html>
