@@ -22,7 +22,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import MetaTrader5 as mt5
 import ta
 
-from src.agents.risk_guardian import RiskGuardian, usd_exposure_direction
+from src.agents.risk_guardian import (
+    RiskGuardian,
+    gold_or_duplicate_symbol_veto,
+    non_gold_capacity_veto,
+    usd_correlation_veto,
+    usd_exposure_direction,
+)
 from src.core.agy_bridge import get_agy_bridge
 from src.core.ai_profiles import get_resolved_roster, load_bridge_status, load_profile_config
 from src.core.market_clock import quote_freshness
@@ -129,7 +135,7 @@ class NexusHFTEngine:
         self.liquidity_mapper = MicroLiquidityMapper()
         self.entry_architect = HFTEntryArchitect(risk_pct=self.risk_pct, strategy_version=self.strategy_version)
         self.committee = HFTCommittee(risk_pct=self.risk_pct, min_approve_score=80)
-        self.trade_manager = HFTTradeManager()
+        self.trade_manager = HFTTradeManager(magic_filter=MAGIC_NUMBER_HFT)
         self.trade_journal = (
             HFTGoldJournal(db_path=journal_db_path) if journal_db_path is not None else HFTGoldJournal()
         )
@@ -313,23 +319,22 @@ class NexusHFTEngine:
                 return False, cd_msg
 
         clean_target = RiskGuardian._clean_base_symbol(broker_sym)
-        for p in open_positions:
-            if RiskGuardian._clean_base_symbol(p.get("symbol", "")) == clean_target:
-                return False, f"Ya existe posición abierta en {p.get('symbol')}."
+        cap_msg = non_gold_capacity_veto(clean_target, open_positions, 4)
+        if cap_msg:
+            return False, cap_msg
 
-        if len(open_positions) >= 4:
-            return False, f"Límite máximo de posiciones simultáneas ({len(open_positions)}/4)."
+        dup_msg = gold_or_duplicate_symbol_veto(
+            clean_target,
+            action,
+            open_positions,
+            caller_magic=MAGIC_NUMBER_HFT,
+        )
+        if dup_msg:
+            return False, dup_msg
 
-        usd_dir = usd_exposure_direction(clean_target, action)
-        if usd_dir:
-            max_corr = int(load_profile_config().get("max_usd_correlated_positions", 2))
-            same = [
-                p.get("symbol", "")
-                for p in open_positions
-                if usd_exposure_direction(RiskGuardian._clean_base_symbol(p.get("symbol", "")), p.get("type", "")) == usd_dir
-            ]
-            if len(same) >= max_corr:
-                return False, f"Escudo USD ({len(same)}/{max_corr} en {usd_dir})."
+        corr_msg = usd_correlation_veto(clean_target, action, open_positions)
+        if corr_msg:
+            return False, corr_msg
 
         ks_ok, ks_msg = self.committee.risk_guardian.check_daily_kill_switch(
             account, realized_pnl_today=realized_pnl_today

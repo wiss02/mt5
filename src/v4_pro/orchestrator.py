@@ -79,7 +79,7 @@ class GoldV4ProOrchestrator:
         self.flow_helper = TickOrderFlowAnalyzer()
         self.liquidity_mapper = MicroLiquidityMapper()
         self.architect = SmartV4Architect(risk_pct=self.risk_pct, cfg=self.cfg)
-        self.trade_manager = HFTTradeManager(managed_file=managed_file)
+        self.trade_manager = HFTTradeManager(managed_file=managed_file, magic_filter=MAGIC_NUMBER_V4_PRO)
 
         self.high_water_mark: float = 0.0
         self.recent_slippage_usd: Deque[float] = deque(maxlen=5)
@@ -160,24 +160,30 @@ class GoldV4ProOrchestrator:
 
     def _compute_pyramid_eligibility(self, gold_positions: List[Dict[str, Any]], tick: Dict[str, Any]) -> Tuple[bool, int, str]:
         """
-        Determina si se puede abrir Capa 1 (0 posiciones) o Capa 2 Free-Roll (1 posición YA asegurada en ganancia).
+        Determina si se puede abrir Cupo VIP #1 (0 posiciones), Cupo VIP #2 junto a otro especialista en ganancia,
+        o Capa 2 Free-Roll propia de v4+ (cuando la Capa 1 ya tiene su SL asegurado en ganancia).
         """
         if len(gold_positions) == 0:
-            return True, 0, "Pista libre para Capa 1."
-        if not self.cfg.enable_free_roll_pyramid or len(gold_positions) >= self.cfg.max_layers:
-            return False, len(gold_positions), f"Máximo de capas alcanzado ({len(gold_positions)}/{self.cfg.max_layers})."
+            return True, 0, "Pista libre para Cupo VIP Oro #1."
+        if len(gold_positions) >= max(2, self.cfg.max_layers):
+            return False, len(gold_positions), f"Cupos VIP Oro completos ({len(gold_positions)}/{max(2, self.cfg.max_layers)})."
 
         lead = gold_positions[0]
-        if int(lead.get("magic", 0) or 0) != MAGIC_NUMBER_V4_PRO:
-            return False, 1, "Existe una operación en Oro abierta por otro módulo; respetando límite de riesgo."
-
         p_type = str(lead.get("type", "")).upper()
         p_open = float(lead.get("price_open", 0) or 0)
         p_sl = float(lead.get("sl", 0) or 0)
+        p_profit = float(lead.get("profit", 0) or 0)
         cur_px = float(tick.get("bid") if p_type == "BUY" else tick.get("ask"))
-        # La Capa 1 DEBE tener su SL físicamente por encima de la entrada (BUY) o por debajo (SELL) = Riesgo Cero!
-        sl_in_profit = (p_type == "BUY" and p_sl > p_open) or (p_type == "SELL" and 0 < p_sl < p_open)
+        sl_in_profit = (p_type == "BUY" and p_sl >= p_open > 0) or (p_type == "SELL" and 0 < p_sl <= p_open)
         dist_fav = (cur_px - p_open) if p_type == "BUY" else (p_open - cur_px)
+
+        if int(lead.get("magic", 0) or 0) != MAGIC_NUMBER_V4_PRO:
+            if sl_in_profit or (dist_fav >= 1.20 and p_profit >= 0.0):
+                return True, 0, "2.º Cupo VIP Oro habilitado en sinergia con otro especialista en ganancia."
+            return False, 0, "1.ª entrada de otro módulo activa: esperando Break-Even o +$1.20 a favor para 2.º Cupo VIP."
+
+        if not self.cfg.enable_free_roll_pyramid:
+            return False, 1, "Capa 2 propia desactivada."
         if sl_in_profit and dist_fav >= 5.50:
             return True, 1, "Capa 1 asegurada en ganancia: habilitada Capa 2 con Riesgo Cero (0.50x)."
         return False, 1, "Capa 1 activa: esperando asegurar Break-Even antes de considerar Capa 2."

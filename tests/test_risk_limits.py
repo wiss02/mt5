@@ -303,6 +303,57 @@ class RiskLimitTests(unittest.TestCase):
                 self.assertFalse(state["decision_events"][0]["approved"])
                 brain.connector.open_order.assert_not_called()
 
+    def test_gold_vip_priority_reserves_usd_and_global_slots_for_xauusd(self):
+        from src.agents.risk_guardian import (
+            gold_or_duplicate_symbol_veto,
+            non_gold_capacity_veto,
+            usd_correlation_veto,
+        )
+
+        with patch("src.agents.risk_guardian.load_profile_config", return_value={"max_usd_correlated_positions": 2}):
+            # 1) Con EURUSD BUY abierta (1/2 SHORT_USD), GBPUSD BUY se bloquea, pero XAUUSD BUY SÍ entra
+            one_fx = [{"symbol": "EURUSD", "type": "BUY", "price_open": 1.0860, "sl": 1.0845}]
+            fx_veto = usd_correlation_veto("GBPUSD", "BUY", one_fx)
+            self.assertIsNotNone(fx_veto)
+            self.assertIn("Reserva VIP Oro", fx_veto)
+            self.assertIsNone(usd_correlation_veto("XAUUSD", "BUY", one_fx))
+
+            # 2) Con 2 activos secundarios abiertos, un 3.º secundario se bloquea dejando 2/4 cupos para XAUUSD
+            two_secondary = [
+                {"symbol": "EURUSD", "type": "BUY"},
+                {"symbol": "USTEC", "type": "SELL"},
+            ]
+            sec_veto = non_gold_capacity_veto("USOIL", two_secondary, 4)
+            self.assertIsNotNone(sec_veto)
+            self.assertIn("Prioridad VIP Oro", sec_veto)
+            self.assertIsNone(non_gold_capacity_veto("XAUUSD", two_secondary, 4))
+
+            # 3) Doble Cupo Especial en Oro: permite 2.ª entrada en la MISMA dirección tras +$1.20 o Break-Even
+            gold_one_flat = [{
+                "symbol": "XAUUSD",
+                "type": "BUY",
+                "price_open": 3760.00,
+                "current_price": 3760.30,
+                "sl": 3754.00,
+                "profit": 3.0,
+                "magic": 998899,
+            }]
+            # Bloquea dirección opuesta y bloquea disparo simultáneo sin avance >= $1.20
+            self.assertIn("Conflicto direccional", gold_or_duplicate_symbol_veto("XAUUSD", "SELL", gold_one_flat))
+            self.assertIn("2.º Cupo VIP Oro en espera", gold_or_duplicate_symbol_veto("XAUUSD", "BUY", gold_one_flat, caller_magic=998920))
+
+            # Al avanzar >= $1.20 en ganancia con otro especialista (o en Break-Even), aprueba el 2.º tiro VIP
+            gold_one_winning = [dict(gold_one_flat[0], current_price=3761.80, profit=18.0)]
+            self.assertIsNone(
+                gold_or_duplicate_symbol_veto("XAUUSD", "BUY", gold_one_winning, current_price=3761.80, caller_magic=998920)
+            )
+            self.assertIsNone(usd_correlation_veto("XAUUSD", "BUY", gold_one_winning))
+
+            # Una 3.ª entrada en XAUUSD siempre se bloquea (tope 2/2)
+            two_gold = [gold_one_winning[0], dict(gold_one_winning[0], magic=998920)]
+            self.assertIn("2/2", gold_or_duplicate_symbol_veto("XAUUSD", "BUY", two_gold, caller_magic=998910))
+            self.assertIn("Escudo de Correlación USD", usd_correlation_veto("XAUUSD", "BUY", two_gold))
+
 
 if __name__ == "__main__":
     unittest.main()

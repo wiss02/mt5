@@ -52,6 +52,9 @@ from src.agents.scout_agent import ScoutAgent
 from src.agents.consensus_network import ConsensusNetwork
 from src.agents.risk_guardian import (
     RiskGuardian,
+    gold_or_duplicate_symbol_veto,
+    non_gold_capacity_veto,
+    usd_correlation_veto,
     usd_exposure_direction,
 )
 from src.agents.supreme_director import SupremeDirector
@@ -212,21 +215,20 @@ def _can_open_live_position(
                 return False, cd_msg
 
     clean_target = RiskGuardian._clean_base_symbol(target_sym)
-    for p in live_positions:
-        if RiskGuardian._clean_base_symbol(p.get("symbol", "")) == clean_target:
-            return False, f"Ya existe posición abierta en {p.get('symbol')}."
-    if len(live_positions) >= max_open:
-        return False, f"Límite global de posiciones abiertas alcanzado ({len(live_positions)}/{max_open})."
-    usd_dir = usd_exposure_direction(clean_target, target_act)
-    if usd_dir:
-        max_corr = int(load_profile_config().get("max_usd_correlated_positions", 2))
-        same_dir = [
-            p.get("symbol", "")
-            for p in live_positions
-            if usd_exposure_direction(RiskGuardian._clean_base_symbol(p.get("symbol", "")), p.get("type", "")) == usd_dir
-        ]
-        if len(same_dir) >= max_corr:
-            return False, f"Escudo Correlación USD activo: {len(same_dir)}/{max_corr} posiciones en {usd_dir} ({', '.join(same_dir)})."
+    cap_msg = non_gold_capacity_veto(clean_target, live_positions, max_open)
+    if cap_msg:
+        return False, cap_msg
+    dup_msg = gold_or_duplicate_symbol_veto(
+        clean_target,
+        target_act,
+        live_positions,
+        caller_magic=MAGIC_NUMBER,
+    )
+    if dup_msg:
+        return False, dup_msg
+    corr_msg = usd_correlation_veto(clean_target, target_act, live_positions)
+    if corr_msg:
+        return False, corr_msg
 
     return True, "OK"
 

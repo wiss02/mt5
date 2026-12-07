@@ -14,6 +14,16 @@ from src.core.risk_calculator import RiskCalculator
 from src.core.ai_profiles import load_profile_config
 
 
+def is_gold_vip_symbol(symbol: str) -> bool:
+    """Identifica al Oro (XAUUSD / GOLD) como Activo VIP Prioritario del sistema."""
+    s = (symbol or "").strip().upper()
+    for suf in (".SC", ".R", ".M", ".PRO", ".ECN", "+", "M"):
+        if len(s) > 6 and s.endswith(suf):
+            s = s[: -len(suf)]
+            break
+    return s == "GOLD" or s.startswith(("XAUUSD", "XAU"))
+
+
 def usd_exposure_direction(symbol: str, action: str) -> str | None:
     """Devuelve 'LONG_USD' o 'SHORT_USD' si el activo depende directamente del USD; None en caso contrario."""
     s = (symbol or "").strip().upper()
@@ -30,10 +40,17 @@ def usd_exposure_direction(symbol: str, action: str) -> str | None:
 
 
 def usd_correlation_veto(symbol: str, action: str, open_positions: list) -> str | None:
+    """
+    Escudo de Correlación USD con Reserva VIP para el Oro (XAUUSD):
+    - Techo duro global: máx `limit` (2) posiciones en la misma dirección del USD.
+    - Reserva VIP Oro: las divisas FX (EURUSD, GBPUSD, USDJPY, etc.) solo pueden ocupar
+      máximo 1 cupo por dirección USD (limit - 1), dejando siempre el 2.º cupo reservado
+      exclusivamente para el Oro (XAUUSD). Si no hay FX abierta, el Oro puede usar los 2 cupos.
+    """
     direction = usd_exposure_direction(symbol, action)
     if direction is None:
         return None
-    limit = load_profile_config()["max_usd_correlated_positions"]
+    limit = int(load_profile_config().get("max_usd_correlated_positions", 2))
     same_direction = [
         position.get("symbol", "")
         for position in open_positions
@@ -41,7 +58,106 @@ def usd_correlation_veto(symbol: str, action: str, open_positions: list) -> str 
     ]
     if len(same_direction) >= limit:
         return f"Escudo de Correlación USD: {len(same_direction)}/{limit} posiciones en {direction} ({', '.join(same_direction)})."
+
+    if not is_gold_vip_symbol(symbol) and limit >= 2:
+        fx_same_dir = [sym for sym in same_direction if not is_gold_vip_symbol(sym)]
+        max_fx_slots = max(1, limit - 1)
+        if len(fx_same_dir) >= max_fx_slots:
+            return (
+                f"Escudo de Correlación USD (Reserva VIP Oro): divisas FX limitadas a "
+                f"{len(fx_same_dir)}/{max_fx_slots} cupo en {direction} ({', '.join(fx_same_dir)}); "
+                f"2.º cupo reservado exclusivamente para XAUUSD."
+            )
     return None
+
+
+def non_gold_capacity_veto(symbol: str, open_positions: list, max_open_positions: int = 4) -> str | None:
+    """
+    Reserva Global VIP de Cupos para el Oro:
+    - Tope global de cuenta: `max_open_positions` (4).
+    - Los activos secundarios (FX, Índices, Petróleo, Cripto) solo pueden ocupar hasta `max_open_positions - 2` (2)
+      posiciones simultáneas, garantizando siempre al menos 2 cupos libres exclusivos para XAUUSD.
+    """
+    if len(open_positions) >= max_open_positions:
+        return f"Límite de posiciones abiertas alcanzado ({len(open_positions)}/{max_open_positions})."
+    if not is_gold_vip_symbol(symbol) and max_open_positions >= 4:
+        non_gold_open = [
+            p.get("symbol", "")
+            for p in open_positions
+            if not is_gold_vip_symbol(p.get("symbol", ""))
+        ]
+        max_non_gold = max(1, max_open_positions - 2)
+        if len(non_gold_open) >= max_non_gold:
+            return (
+                f"Prioridad VIP Oro: activos secundarios limitados a {len(non_gold_open)}/{max_non_gold} "
+                f"posiciones ({', '.join(non_gold_open)}); 2 cupos globales reservados para XAUUSD."
+            )
+    return None
+
+
+def gold_or_duplicate_symbol_veto(
+    symbol: str,
+    action: str,
+    open_positions: list,
+    *,
+    current_price: float = 0.0,
+    caller_magic: int | None = None,
+    allow_same_magic_layer2: bool = False,
+    max_gold_positions: int = 2,
+) -> str | None:
+    """
+    Control de duplicidad por activo con Doble Cupo VIP Especial para el Oro (XAUUSD):
+    - Activos secundarios: máximo 1 posición abierta por símbolo.
+    - Oro (XAUUSD): permite hasta 2 entradas especiales simultáneas en la MISMA dirección
+      (respetando <= 2 posiciones USD totales) cuando la 1.ª posición ya aseguró Break-Even
+      o lleva >= $1.20 de avance en ganancia flotante positiva, evitando doble disparo ciego.
+    """
+    clean_target = RiskGuardian._clean_base_symbol(symbol)
+    same_sym = [
+        p for p in open_positions
+        if RiskGuardian._clean_base_symbol(p.get("symbol", "")) == clean_target
+    ]
+    if not same_sym:
+        return None
+
+    if not is_gold_vip_symbol(clean_target):
+        return f"Ya existe una posición activa en {same_sym[0].get('symbol')}."
+
+    if len(same_sym) >= max_gold_positions:
+        return f"Cupo VIP Oro completo: ya existen {len(same_sym)}/{max_gold_positions} posiciones activas en XAUUSD."
+
+    p0 = same_sym[0]
+    p0_is_buy = str(p0.get("type", "")).upper() in ("BUY", "COMPRA", "0")
+    req_is_buy = str(action if action is not None else "").upper() in ("BUY", "COMPRA", "0")
+    p0_dir = "BUY" if p0_is_buy else "SELL"
+    req_dir = "BUY" if req_is_buy else "SELL"
+    if p0_is_buy != req_is_buy:
+        return (
+            f"Conflicto direccional en Oro: ya existe {p0.get('symbol')} {p0_dir} abierta; "
+            f"prohibido abrir {req_dir} en dirección opuesta."
+        )
+
+    p0_magic = int(p0.get("magic") or 0)
+    if caller_magic and p0_magic and int(caller_magic) == p0_magic and not allow_same_magic_layer2:
+        return (
+            f"Este motor (#{caller_magic}) ya mantiene una posición activa en {p0.get('symbol')}; "
+            f"el 2.º cupo VIP Oro queda reservado para otro especialista o Capa 2."
+        )
+
+    if is_position_risk_free(p0):
+        return None
+
+    p0_open = float(p0.get("price_open") or 0.0)
+    ref_px = float(current_price or p0.get("current_price") or 0.0)
+    fav_move = ((ref_px - p0_open) if req_is_buy else (p0_open - ref_px)) if (p0_open > 0 and ref_px > 0) else 0.0
+    p0_profit = float(p0.get("profit") or 0.0)
+    if fav_move >= 1.20 and p0_profit >= 0.0:
+        return None
+
+    return (
+        f"2.º Cupo VIP Oro en espera: la 1.ª entrada en {p0.get('symbol')} debe asegurar Break-Even "
+        f"o avanzar >= $1.20 a favor (avance actual ${fav_move:+.2f}) antes de sumar la 2.ª entrada."
+    )
 
 
 def beta_risk_direction(symbol: str, action: str) -> str | None:
@@ -199,6 +315,9 @@ class RiskGuardian:
         current_spread_pips: float,
         tick_info: Dict[str, Any],
         realized_pnl_today: float = 0.0,
+        *,
+        caller_magic: int | None = None,
+        allow_same_magic_layer2: bool = False,
     ) -> Tuple[bool, str, float]:
         """
         Valida una oportunidad generada por los agentes.
@@ -219,17 +338,24 @@ class RiskGuardian:
         if not ks_ok:
             return False, ks_msg, 0.0
 
-        # 2. Límite de Posiciones Abiertas Simultáneas
-        if len(open_positions) >= self.max_open_positions:
-            return False, f"Límite de posiciones abiertas alcanzado ({len(open_positions)}/{self.max_open_positions}).", 0.0
+        # 2. Límite Global + Reserva VIP de 2 Cupos para el Oro (XAUUSD)
+        cap_veto = non_gold_capacity_veto(symbol, open_positions, self.max_open_positions)
+        if cap_veto:
+            return False, cap_veto, 0.0
 
-        # 3. Evitar duplicar posición en el mismo activo (comparando símbolo canónico, ej. NAS100 == USTEC)
-        clean_target = self._clean_base_symbol(symbol)
-        for pos in open_positions:
-            if self._clean_base_symbol(pos.get("symbol", "")) == clean_target:
-                return False, f"Ya existe una posición activa en {pos.get('symbol')}.", 0.0
+        # 3. Duplicidad por Activo (máx 1 en secundarios, hasta 2 entradas especiales VIP en XAUUSD)
+        dup_veto = gold_or_duplicate_symbol_veto(
+            symbol,
+            signal_type,
+            open_positions,
+            current_price=entry_price,
+            caller_magic=caller_magic,
+            allow_same_magic_layer2=allow_same_magic_layer2,
+        )
+        if dup_veto:
+            return False, dup_veto, 0.0
 
-        # 3b. Escudo de Correlación USD (máx N posiciones simultáneas en la misma dirección del dólar)
+        # 3b. Escudo de Correlación USD con Reserva VIP Oro (máx 2 USD totales, máx 1 FX por dirección)
         correlation_veto = usd_correlation_veto(symbol, signal_type, open_positions)
         if correlation_veto:
             return False, correlation_veto, 0.0

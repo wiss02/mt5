@@ -472,6 +472,8 @@ class MT5Connector:
         """
         from src.agents.risk_guardian import (
             RiskGuardian,
+            gold_or_duplicate_symbol_veto,
+            non_gold_capacity_veto,
             usd_correlation_veto,
             usd_exposure_direction,
         )
@@ -514,19 +516,32 @@ class MT5Connector:
                         "symbol": pos.symbol,
                         "type": pos.type,
                         "price_open": getattr(pos, "price_open", 0.0),
+                        "current_price": getattr(pos, "price_current", 0.0),
+                        "profit": getattr(pos, "profit", 0.0),
                         "sl": getattr(pos, "sl", 0.0),
+                        "magic": getattr(pos, "magic", 0),
                     }
                     for pos in positions
                 ]
+                cap_veto = non_gold_capacity_veto(symbol, pos_dicts, 4)
+                if cap_veto:
+                    return {"success": False, "error": cap_veto}
                 if target_usd is not None:
                     correlation_veto = usd_correlation_veto(symbol, action, pos_dicts)
                     if correlation_veto:
                         return {"success": False, "error": correlation_veto}
-                clean_target = RiskGuardian._clean_base_symbol(symbol)
-                for p_d in pos_dicts:
-                    if RiskGuardian._clean_base_symbol(p_d["symbol"]) == clean_target:
-                        return {"success": False, "error": f"Ya existe una posición activa en {p_d['symbol']}."}
                 tick = mt5.symbol_info_tick(symbol)
+                live_ref_px = (float(tick.ask) if is_buy else float(tick.bid)) if tick else 0.0
+                dup_veto = gold_or_duplicate_symbol_veto(
+                    symbol,
+                    action,
+                    pos_dicts,
+                    current_price=live_ref_px,
+                    caller_magic=magic,
+                    allow_same_magic_layer2=str(comment or "").upper().startswith("V4P-L2"),
+                )
+                if dup_veto:
+                    return {"success": False, "error": dup_veto}
                 if not tick or not all(math.isfinite(value) and value > 0 for value in (tick.bid, tick.ask)) or tick.bid > tick.ask:
                     return {"success": False, "error": f"No se pudo obtener tick de {symbol}"}
                 now = datetime.now(timezone.utc)

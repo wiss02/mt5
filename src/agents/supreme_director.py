@@ -286,15 +286,28 @@ class SupremeDirector:
 
         from src.agents.risk_guardian import (
             RiskGuardian,
-            usd_exposure_direction,
+            gold_or_duplicate_symbol_veto,
+            non_gold_capacity_veto,
+            usd_correlation_veto,
         )
-        from src.core.ai_profiles import load_profile_config
+        from src.core.mt5_connector import MAGIC_NUMBER
 
         clean_resolved = RiskGuardian._clean_base_symbol(resolved_sym)
-        already_open = any(RiskGuardian._clean_base_symbol(p.get("symbol", "")) == clean_resolved for p in open_positions)
-        if already_open:
-            checklist.append({"filter": "Gestión de Posición Activa", "passed": False, "detail": f"Ya hay posición activa en {resolved_sym}."})
-            veto_reasons.append(f"Ya existe operación activa en {resolved_sym} bajo vigilancia 1:2.")
+        ref_entry_px = float(entry_plan.get("entry_price") or market_scan.get("current_price") or 0.0)
+        dup_msg = gold_or_duplicate_symbol_veto(
+            clean_resolved,
+            proposed_action or "",
+            open_positions,
+            current_price=ref_entry_px,
+            caller_magic=MAGIC_NUMBER,
+        )
+        cap_msg = non_gold_capacity_veto(clean_resolved, open_positions, 4)
+        if dup_msg:
+            checklist.append({"filter": "Gestión de Posición Activa / Cupo VIP Oro", "passed": False, "detail": dup_msg})
+            veto_reasons.append(dup_msg)
+        elif cap_msg:
+            checklist.append({"filter": "Prioridad VIP Oro (Cupos Globales)", "passed": False, "detail": cap_msg})
+            veto_reasons.append(cap_msg)
         elif float(account.get("balance", 0) or 0) <= 0:
             checklist.append({"filter": "Capital y Lotaje 2%", "passed": False, "detail": "Balance en 0 o desconectado."})
             veto_reasons.append("Conecta una cuenta con saldo para dimensionar el 2%.")
@@ -321,18 +334,11 @@ class SupremeDirector:
                 except Exception:
                     pass
 
-            target_usd_dir = usd_exposure_direction(clean_resolved, proposed_action or "")
-            if target_usd_dir and not corr_blocked:
-                max_corr = int(load_profile_config().get("max_usd_correlated_positions", 2))
-                same_dir = [
-                    p.get("symbol", "")
-                    for p in open_positions
-                    if usd_exposure_direction(RiskGuardian._clean_base_symbol(p.get("symbol", "")), p.get("type", "")) == target_usd_dir
-                ]
-                if len(same_dir) >= max_corr:
+            if not corr_blocked:
+                msg_corr = usd_correlation_veto(clean_resolved, proposed_action or "", open_positions)
+                if msg_corr:
                     corr_blocked = True
-                    msg_corr = f"Escudo Correlación USD: ya existen {len(same_dir)}/{max_corr} posiciones en {target_usd_dir} ({', '.join(same_dir)})."
-                    checklist.append({"filter": "Escudo Correlación USD", "passed": False, "detail": msg_corr})
+                    checklist.append({"filter": "Escudo Correlación USD (Prioridad VIP Oro)", "passed": False, "detail": msg_corr})
                     veto_reasons.append(msg_corr)
 
             if not corr_blocked:

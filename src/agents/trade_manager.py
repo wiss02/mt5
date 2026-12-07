@@ -268,6 +268,8 @@ class TradeManager:
             return actions
 
         for pos in positions:
+            if int(pos.get("magic") or 0) in (998899, 998910, 998920):
+                continue
             ticket = str(pos["ticket"])
             symbol = pos["symbol"]
             pos_type = pos["type"]

@@ -274,30 +274,33 @@ def handle_user_chat_command(
                 )
             target_sym = mentioned_sym or "XAUUSD"
             action_to_run = "SELL" if target_sym == "USOIL" else (forced_dir or "AUTO")
-            # Verificar Escudo de Correlación USD antes de enviar orden por chat
-            from src.agents.risk_guardian import RiskGuardian, usd_exposure_direction
-            from src.core.ai_profiles import load_profile_config
+            # Verificar Escudo de Correlación USD y Reserva VIP Oro antes de enviar orden por chat
+            from src.agents.risk_guardian import RiskGuardian, non_gold_capacity_veto, usd_correlation_veto
 
             open_pos = connector.get_open_positions()
+            clean_chat_sym = RiskGuardian._clean_base_symbol(target_sym)
+            cap_msg = non_gold_capacity_veto(clean_chat_sym, open_pos, 4)
+            if cap_msg:
+                return append_chat_message(
+                    sender="Prioridad VIP Oro",
+                    role="Reserva Determinista de Cupos",
+                    avatar="🛡️",
+                    msg_type="director",
+                    symbol=target_sym,
+                    text=f"Orden bloqueada en {target_sym}: {cap_msg}",
+                )
             check_dir = action_to_run if action_to_run in ("BUY", "SELL") else None
             if check_dir:
-                usd_dir = usd_exposure_direction(RiskGuardian._clean_base_symbol(target_sym), check_dir)
-                max_corr = int(load_profile_config().get("max_usd_correlated_positions", 2))
-                if usd_dir:
-                    same_dir = [
-                        p.get("symbol", "")
-                        for p in open_pos
-                        if usd_exposure_direction(RiskGuardian._clean_base_symbol(p.get("symbol", "")), p.get("type", "")) == usd_dir
-                    ]
-                    if len(same_dir) >= max_corr:
-                        return append_chat_message(
-                            sender="Escudo de Correlación USD",
-                            role="Veto Determinista (Máx. 2 USD)",
-                            avatar="🛡️",
-                            msg_type="director",
-                            symbol=target_sym,
-                            text=f"Orden bloqueada en {target_sym}: ya tienes {len(same_dir)}/{max_corr} posiciones abiertas en dirección {usd_dir} ({', '.join(same_dir)}).",
-                        )
+                corr_msg = usd_correlation_veto(clean_chat_sym, check_dir, open_pos)
+                if corr_msg:
+                    return append_chat_message(
+                        sender="Escudo de Correlación USD",
+                        role="Veto Determinista (Prioridad VIP Oro)",
+                        avatar="🛡️",
+                        msg_type="director",
+                        symbol=target_sym,
+                        text=f"Orden bloqueada en {target_sym}: {corr_msg}",
+                    )
 
             trade_res = manual_trader.execute_order(
                 symbol=target_sym,

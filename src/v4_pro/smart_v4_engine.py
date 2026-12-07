@@ -881,7 +881,7 @@ class SmartV4Architect:
         except ValueError as err:
             return {"approved": False, "verdict": "HOLD", "reason_code": "lot_error", "math_telemetry": math_telemetry, "plain_es": str(err)}
 
-        other_positions = [p for p in open_positions if not is_gold_symbol(p.get("symbol", ""))] if layer_index > 0 else open_positions
+        from src.core.mt5_connector import MAGIC_NUMBER_V4_PRO
         self.risk_guardian.risk_per_trade_pct = eff_risk
         risk_ok, risk_msg, guarded_lot = self.risk_guardian.validate_opportunity(
             symbol=symbol,
@@ -890,10 +890,12 @@ class SmartV4Architect:
             sl_price=optimal_sl,
             tp_price=optimal_tp,
             account_summary=account,
-            open_positions=other_positions,
+            open_positions=open_positions,
             current_spread_pips=_safe_float(tick.get("spread_pips"), spread_price / max(pip_sz, point)),
             tick_info=tick,
             realized_pnl_today=realized_pnl_today,
+            caller_magic=MAGIC_NUMBER_V4_PRO,
+            allow_same_magic_layer2=(layer_index > 0),
         )
         if not risk_ok:
             self.filter_counts["bloqueado_risk_guardian"] += 1

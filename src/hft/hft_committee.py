@@ -221,6 +221,7 @@ class HFTCommittee:
         risk_reason = "Sin plan ejecutable."
         approved_lot = 0.0
         if entry_plan.get("success") and action in ("BUY", "SELL") and tick:
+            from src.core.mt5_connector import MAGIC_NUMBER_HFT
             risk_approved, risk_reason, approved_lot = self.risk_guardian.validate_opportunity(
                 symbol=symbol,
                 signal_type=action,
@@ -232,6 +233,7 @@ class HFTCommittee:
                 current_spread_pips=curr_spread,
                 tick_info=tick,
                 realized_pnl_today=realized_pnl_today,
+                caller_magic=MAGIC_NUMBER_HFT,
             )
             if risk_approved and entry_plan.get("recommended_lot"):
                 approved_lot = min(float(approved_lot), float(entry_plan["recommended_lot"]))

@@ -20,7 +20,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import MetaTrader5 as mt5
 import ta
 
-from src.agents.risk_guardian import RiskGuardian, usd_exposure_direction
+from src.agents.risk_guardian import (
+    RiskGuardian,
+    gold_or_duplicate_symbol_veto,
+    non_gold_capacity_veto,
+    usd_correlation_veto,
+    usd_exposure_direction,
+)
 from src.core.ai_profiles import get_resolved_roster, load_bridge_status, load_profile_config
 from src.core.market_clock import quote_freshness
 from src.core.market_heatmap import detect_market_session
@@ -263,7 +269,7 @@ class GoldMacroSniperEngine:
         self.lead_lag_radar = CrossAssetLeadLagRadar(risk_calculator=self.risk_calculator)
         self.architect = MacroSniperArchitect(risk_pct=self.risk_pct, profile=self.profile)
         self.committee = MacroSniperCommittee(risk_pct=self.risk_pct)
-        self.trade_manager = HFTTradeManager(managed_file=managed_file)
+        self.trade_manager = HFTTradeManager(managed_file=managed_file, magic_filter=MAGIC_NUMBER_MACRO_SNIPER)
         self.journal = MacroSniperJournal(db_path=journal_db_path)
 
         self.macro_snapshot: Dict[str, Any] = self._load_cached_macro()
@@ -536,20 +542,25 @@ class GoldMacroSniperEngine:
         if now_mono < until:
             return False, f"Enfriamiento Francotirador activo ({int(until - now_mono)}s restantes)."
 
-        # Máximo 1 posición abierta en Oro a la vez para proteger el techo del 2.0%
-        for p in all_positions:
-            if is_gold_symbol(p.get("symbol", "")):
-                return False, f"Ya hay una posición abierta en Oro ({p.get('symbol')} #{p.get('ticket')})."
+        # Doble Cupo VIP Oro (hasta 2 entradas especiales en XAUUSD en la misma dirección) + Escudo USD <= 2
+        cap_msg = non_gold_capacity_veto("XAUUSD", all_positions, 4)
+        if cap_msg:
+            return False, cap_msg
 
-        usd_dir = usd_exposure_direction("XAUUSD", action)
-        if usd_dir:
-            max_corr = int(load_profile_config().get("max_usd_correlated_positions", 2))
-            same = [
-                p for p in all_positions
-                if usd_exposure_direction(RiskGuardian._clean_base_symbol(p.get("symbol", "")), p.get("type", "")) == usd_dir
-            ]
-            if len(same) >= max_corr:
-                return False, f"Escudo Correlación USD ({len(same)}/{max_corr} en {usd_dir})."
+        ref_px = float((self.last_tick or {}).get("ask" if action.upper() == "BUY" else "bid") or 0.0)
+        dup_msg = gold_or_duplicate_symbol_veto(
+            "XAUUSD",
+            action,
+            all_positions,
+            current_price=ref_px,
+            caller_magic=MAGIC_NUMBER_MACRO_SNIPER,
+        )
+        if dup_msg:
+            return False, dup_msg
+
+        corr_msg = usd_correlation_veto("XAUUSD", action, all_positions)
+        if corr_msg:
+            return False, corr_msg
 
         ks_ok, ks_msg = self.committee.risk_guardian.check_daily_kill_switch(
             account, realized_pnl_today=self._cached_realized_pnl_today

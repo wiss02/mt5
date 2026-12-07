@@ -27,8 +27,9 @@ HFT_MANAGED_POS_FILE = ROOT / "data" / "hft_managed_positions.json"
 
 
 class HFTTradeManager(TradeManager):
-    def __init__(self, managed_file: Path = HFT_MANAGED_POS_FILE):
+    def __init__(self, managed_file: Path = HFT_MANAGED_POS_FILE, magic_filter: Optional[int] = None):
         self.managed_file = Path(managed_file)
+        self.magic_filter = int(magic_filter) if magic_filter is not None else None
         super().__init__(
             target_rr_trigger=2.0,
             secure_profit_ratio=1.65,
@@ -116,7 +117,17 @@ class HFTTradeManager(TradeManager):
             return actions
 
         all_positions = connector.get_open_positions()
-        positions = [p for p in all_positions if is_gold_symbol(p.get("symbol", ""))]
+        positions = []
+        for p in all_positions:
+            if not is_gold_symbol(p.get("symbol", "")):
+                continue
+            if self.magic_filter is not None:
+                p_magic = p.get("magic")
+                t_str = str(p.get("ticket", ""))
+                owned_key = f"{current_login}:{t_str}" in self.managed_positions or t_str in self.managed_positions
+                if p_magic not in (None, self.magic_filter) and not owned_key:
+                    continue
+            positions.append(p)
         active_tickets = {str(p["ticket"]) for p in positions}
 
         dirty = False
@@ -166,7 +177,7 @@ class HFTTradeManager(TradeManager):
                 continue
 
             if state_key not in self.managed_positions:
-                is_runner_comment = comment.startswith("HFT-R")
+                is_runner_comment = comment.startswith(("HFT-R", "MSN-R"))
                 self.managed_positions[state_key] = {
                     "account_login": current_login,
                     "symbol": symbol,
