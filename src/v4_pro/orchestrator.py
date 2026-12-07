@@ -85,6 +85,8 @@ class GoldV4ProOrchestrator:
         self.recent_slippage_usd: Deque[float] = deque(maxlen=5)
         self.quarantine_until_mono: float = 0.0
         self._cooldown_until_mono: float = 0.0
+        self._prev_gold_pos: List[Dict[str, Any]] = []
+        self._last_exit_ctx: Optional[Dict[str, Any]] = None
         self._last_tick_key: Tuple[float, float] = (0.0, 0.0)
 
         self.last_orderflow: Dict[str, Any] = {}
@@ -233,6 +235,24 @@ class GoldV4ProOrchestrator:
             can_layer, layer_idx, layer_note = self._compute_pyramid_eligibility(gold_pos, tick)
             in_quarantine = time.monotonic() < self.quarantine_until_mono
 
+            if self._prev_gold_pos and not gold_pos:
+                prev_lead = self._prev_gold_pos[0]
+                self._last_exit_ctx = {
+                    "action": str(prev_lead.get("type", "")).upper(),
+                    "exit_price": float(tick.get("bid") or prev_lead.get("price_open") or 0.0),
+                    "mono": time.monotonic(),
+                }
+                self._cooldown_until_mono = max(self._cooldown_until_mono, time.monotonic() + 45.0)
+            self._prev_gold_pos = list(gold_pos)
+
+            exit_arg = None
+            if isinstance(self._last_exit_ctx, dict) and self._last_exit_ctx.get("mono"):
+                exit_arg = {
+                    "action": self._last_exit_ctx["action"],
+                    "exit_price": self._last_exit_ctx["exit_price"],
+                    "age_sec": round(max(0.0, time.monotonic() - float(self._last_exit_ctx["mono"])), 1),
+                }
+
             decision = self.architect.evaluate_v4_opportunity(
                 symbol=broker_sym,
                 tick=tick,
@@ -246,6 +266,7 @@ class GoldV4ProOrchestrator:
                 hwm_drawdown_pct=round(hwm_dd, 2),
                 in_slippage_quarantine=in_quarantine,
                 layer_index=layer_idx if can_layer else 0,
+                last_exit_context=exit_arg,
             )
             decision["pyramid_note"] = layer_note
             decision["hwm_drawdown_pct"] = round(hwm_dd, 2)

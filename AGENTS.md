@@ -25,3 +25,10 @@ Estas reglas aplican permanentemente a todos los agentes, subagentes y modelos (
    - Si un modelo de Anthropic (`Claude Opus 5.5` o `Claude Sonnet 5.5`) reporta límite de cuota o indisponibilidad, consultar `src/core/ai_profiles.py` y sustituirlo automáticamente por el siguiente modelo de la cadena de respaldo (`Gemini 4 Neon` / `Gemini 4 Argon`) manteniendo intacto el rol adversarial de *Abogado del Diablo*, sin detener jamás el sistema.
 8. **Idioma y Claridad:**
    - Todas las comunicaciones en la Sala de Mando y reportes al operador deben estar en **español claro** indicando qué agente y qué modelo emitieron cada argumento.
+
+## Mapa de los 5 Paneles y Bots del Proyecto (`Iniciar_Todos_Los_Bots.bat`)
+- **`8000` (`src/web/app.py` · `Magic #998877` · `Abrir_Nexus.bat`):** Sala Principal Multi-Activo Nexus Pro con Comité CLI (`Claude Opus 5.5` + `Gemini 4 Carbon/Neon`) y las 6 Skills.
+- **`8010` (`scripts/radar_secundario.py` · `Abrir_Radar_Secundario.bat`):** Radar Secundario de Spreads e Investigación (solo lectura desde `8000`).
+- **`8020` (`src/hft/web_app.py` · `Magic #998899` · `Abrir_Nexus_HFT.bat`):** Bot Alta Frecuencia Exclusivo Oro (`XAUUSD`) con selector en caliente `v1 (5 Hz)`, `v2 (H4 · 5 Hz)` y `v3 (Apex Quantum · 20 Hz)`.
+- **`8030` (`src/macro_sniper/web_app.py` · `Magic #998910` · `Abrir_Bot_Macro_Oro.bat`):** Bot Francotirador Macro Lead-Lag Exclusivo Oro (`Canasta DXY Sintética ICE MT5 / DXY Directo + US10Y/USDJPY + VIX`).
+- **`8040` (`src/v4_pro/web_app.py` · `Magic #998920` · `Abrir_Bot_v4_Pro_Oro.bat`):** Bot `v4+ Quantum Math Pro` Exclusivo Oro (`Filtro de Kalman 2D + Exponente de Hurst + Probabilidad Primera Pasada de Kolmogorov + Muros $10/$50 + Kelly <= 2%`).
