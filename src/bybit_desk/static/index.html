@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nexus Bybit v5 · Enjambre IA Emboscadas & Libro Nivel 2</title>
+  <style>
+    :root {
+      --bg: #080c14;
+      --card: #101726;
+      --card2: #151f33;
+      --border: #22304d;
+      --text: #e8eefc;
+      --muted: #8fa1c7;
+      --amber: #f7a600;
+      --green: #16c784;
+      --red: #ea3943;
+      --cyan: #22d3ee;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 14px 18px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; padding: 14px 18px; background: linear-gradient(135deg, #101726, #19233a);
+      border: 1px solid var(--border); border-radius: 12px; margin-bottom: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .badge-bybit {
+      background: var(--amber); color: #0b0e14; font-weight: 800; padding: 5px 10px;
+      border-radius: 7px; font-size: 13px; letter-spacing: 0.4px;
+    }
+    h1 { font-size: 18px; font-weight: 700; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, select {
+      background: var(--card2); color: var(--text); border: 1px solid var(--border);
+      padding: 7px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { border-color: var(--amber); }
+    .btn-on { background: rgba(22, 199, 132, 0.18); border-color: var(--green); color: #5ef2b4; }
+    .btn-off { background: rgba(234, 57, 67, 0.16); border-color: var(--red); color: #ff8e94; }
+    .btn-ai { background: rgba(168, 85, 247, 0.2); border-color: var(--purple); color: #dfb6ff; }
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 10px; margin-bottom: 14px;
+    }
+    .kpi {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+    }
+    .kpi .lbl { font-size: 11.5px; color: var(--muted); text-transform: uppercase; }
+    .kpi .val { font-size: 20px; font-weight: 800; margin-top: 4px; }
+    .kpi .hint { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+    .amb { color: var(--amber); }
+    .cyn { color: var(--cyan); }
+    .layout { display: grid; grid-template-columns: 1.75fr 1fr; gap: 14px; }
+    @media (max-width: 1150px) { .layout { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--card); border: 1px solid var(--border); border-radius: 11px;
+      padding: 14px; margin-bottom: 14px;
+    }
+    .panel h2 {
+      font-size: 14px; font-weight: 700; margin-bottom: 10px; display: flex;
+      justify-content: space-between; align-items: center; color: #dbe7ff;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12.2px; }
+    th, td { padding: 8px 7px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.06); }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+    .pill {
+      display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700;
+    }
+    .pill-long { background: rgba(22,199,132,0.18); color: #4ff0ac; }
+    .pill-short { background: rgba(234,57,67,0.18); color: #ff8a90; }
+    .pill-hold { background: rgba(143,161,199,0.15); color: var(--muted); }
+    .pill-chop { background: rgba(247,166,0,0.16); color: var(--amber); }
+    .ambush-card {
+      background: var(--card2); border: 1px solid var(--border); border-radius: 9px;
+      padding: 10px 12px; margin-bottom: 9px; font-size: 12px;
+    }
+    .ambush-armed { border-left: 4px solid var(--green); }
+    .ambush-veto { border-left: 4px solid var(--red); opacity: 0.85; }
+    .ev-list { max-height: 250px; overflow-y: auto; font-size: 12px; }
+    .ev-item { padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.05); line-height: 1.4; }
+    .mini-btn { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="badge-bybit">BYBIT V5 · 8050</span>
+      <div>
+        <h1>Enjambre IA de Emboscadas &amp; Libro de Órdenes Nivel 2</h1>
+        <div class="sub" id="hdrSub">Conectando a Bybit Unified Account...</div>
+      </div>
+    </div>
+    <div class="controls">
+      <select id="selMode" onchange="switchMode(this.value)">
+        <option value="DEMO">🟢 DEMO (Trading de Prueba)</option>
+        <option value="REAL">🔴 REAL (Dinero Real)</option>
+      </select>
+      <select id="selMirror" onchange="setMirror(this.value)">
+        <option value="40">Espejo Real: $40 USDT</option>
+        <option value="100" selected>Espejo Real: $100 USDT</option>
+        <option value="0">Usar Saldo Completo</option>
+      </select>
+      <button id="btnAi" class="btn-ai" onclick="toggleAi()">🧠 Emboscada IA: ON</button>
+      <button id="btnAuto" class="btn-off" onclick="toggleAuto()">🤖 Auto-Trade 2%: OFF</button>
+      <button onclick="forceScan()">🔄 Escanear Ahora</button>
+    </div>
+  </header>
+
+  <section class="kpi-grid">
+    <div class="kpi">
+      <div class="lbl">Equidad Billetera Bybit</div>
+      <div class="val amb" id="kEquity">$0.00</div>
+      <div class="hint" id="kWalletHint">Disponible: $0.00 USDT</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Capital Activo &amp; Riesgo 2%</div>
+      <div class="val cyn" id="kEffCap">$100.00</div>
+      <div class="hint" id="kRiskUsd">Máx pérdida c/comisión: $2.00 / tiro</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">PnL Realizado Hoy / Global</div>
+      <div class="val" id="kPnlToday">$0.00</div>
+      <div class="hint" id="kWinRate">Cerradas: 0 (WR 0%)</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Posiciones &amp; Apalancamiento</div>
+      <div class="val" id="kOpenCnt">0 / 3</div>
+      <div class="hint">Tope seguro &le; 4x · Escudo Beta &le; 2</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">Estado Enjambre IA</div>
+      <div class="val" style="font-size:15px;" id="kAiState">Vigilando</div>
+      <div class="hint" id="kScanMs">Escáner L2: 0 ms</div>
+    </div>
+  </section>
+
+  <div class="layout">
+    <div>
+      <div class="panel">
+        <h2>
+          <span>📡 Radar Cuántico en Vivo (Libro Nivel 2 + Hurst Anti-Acumulación + Kolmogorov)</span>
+          <span id="lastUpd" style="font-size:11.5px;color:var(--muted);"></span>
+        </h2>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Moneda</th>
+                <th>Precio</th>
+                <th>Régimen / Hurst</th>
+                <th>Ballenas L2</th>
+                <th>Funding</th>
+                <th>Señal</th>
+                <th>Kolmogorov / E[R]</th>
+                <th>Lote &le; 2%</th>
+                <th>Acción</th>
+              </tr>
+            </thead>
+            <tbody id="tbRadar"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>⚡ Posiciones Abiertas en Bybit (Break-Even +1.35R &amp; Candado Real 1:2)</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Moneda</th>
+              <th>Dir</th>
+              <th>Cantidad</th>
+              <th>Entrada</th>
+              <th>Marca</th>
+              <th>SL / TP</th>
+              <th>PnL USDT</th>
+              <th>Cerrar</th>
+            </tr>
+          </thead>
+          <tbody id="tbOpen"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <h2>🎯 Tarjetas de Emboscada IA (Adelante del Precio · Nota &ge; 85%)</h2>
+        <div id="boxAmbushes"></div>
+      </div>
+
+      <div class="panel">
+        <h2>📜 Bitácora en Vivo &amp; Acciones del Guardián</h2>
+        <div class="ev-list" id="boxEvents"></div>
+      </div>
+
+      <div class="panel">
+        <h2>🏁 Últimas Operaciones Cerradas (Neto de Comisiones)</h2>
+        <table>
+          <thead>
+            <tr><th>Moneda</th><th>Dir</th><th>Entrada → Salida</th><th>PnL Neto</th></tr>
+          </thead>
+          <tbody id="tbClosed"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let LAST_STATE = {};
+
+    async function apiPost(path, body = {}) {
+      const r = await fetch(path, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+      return await r.json();
+    }
+
+    function fmtPx(px) {
+      const n = Number(px || 0);
+      if (n >= 1000) return n.toFixed(2);
+      if (n >= 10) return n.toFixed(3);
+      return n.toFixed(4);
+    }
+
+    async function refreshState() {
+      try {
+        const r = await fetch('/api/bybit/state');
+        const st = await r.json();
+        LAST_STATE = st;
+
+        document.getElementById('selMode').value = st.mode || 'DEMO';
+        const mir = st.mirror_capital_usdt ? String(Math.round(st.mirror_capital_usdt)) : '0';
+        if (['40','100','0'].includes(mir)) document.getElementById('selMirror').value = mir;
+
+        const btnAuto = document.getElementById('btnAuto');
+        btnAuto.textContent = st.auto_trade ? '🤖 Auto-Trade 2%: ON' : '🤖 Auto-Trade 2%: OFF';
+        btnAuto.className = st.auto_trade ? 'btn-on' : 'btn-off';
+
+        const btnAi = document.getElementById('btnAi');
+        btnAi.textContent = st.ai_ambush_enabled ? '🧠 Emboscada IA: ON' : '⚡ Modo Cuántico Puro';
+
+        const w = st.wallet || {};
+        document.getElementById('hdrSub').textContent = st.connected
+          ? `Conectado a Bybit V5 (${st.mode}) · Libro de Órdenes Real L2 Activo 24/7`
+          : `Desconectado: ${st.last_error || 'Verifica .env'}`;
+        document.getElementById('kEquity').textContent = `$${Number(w.equity || 0).toFixed(2)} USDT`;
+        document.getElementById('kWalletHint').textContent = `Disponible: $${Number(w.available_balance || 0).toFixed(2)} · Flotante: $${Number(w.unrealized_pnl || 0).toFixed(2)}`;
+        document.getElementById('kEffCap').textContent = `$${Number(st.effective_capital_usdt || 0).toFixed(2)} USDT`;
+        document.getElementById('kRiskUsd').textContent = `Riesgo máx (${st.risk_pct}%): $${Number(st.max_risk_per_trade_usdt || 0).toFixed(2)} USDT c/comisión`;
+
+        const tPnl = Number(st.today_realized_pnl || 0);
+        const elPnl = document.getElementById('kPnlToday');
+        elPnl.textContent = `${tPnl >= 0 ? '+' : ''}$${tPnl.toFixed(2)} USDT`;
+        elPnl.className = 'val ' + (tPnl >= 0 ? 'pos' : 'neg');
+        const stats = st.stats || {};
+        document.getElementById('kWinRate').textContent = `Cerradas: ${stats.closed_count || 0} (${stats.wins || 0}W/${stats.losses || 0}L · WR ${stats.win_rate_pct || 0}%)`;
+
+        const opens = st.open_positions || [];
+        document.getElementById('kOpenCnt').textContent = `${opens.length} / 3`;
+        document.getElementById('kAiState').textContent = st.ai_busy_symbol
+          ? `Auditando ${st.ai_busy_symbol}...`
+          : `${(st.active_ambushes || []).filter(a => a.status === 'AMBUSH_ARMED').length} Emboscada(s) Armada(s)`;
+        document.getElementById('kScanMs').textContent = `Escáner 10 mercados: ${(st.telemetry || {}).last_scan_ms || 0} ms`;
+        document.getElementById('lastUpd').textContent = st.last_update || '';
+
+        // Tabla Radar
+        const tbR = document.getElementById('tbRadar');
+        tbR.innerHTML = (st.radar || []).map(d => {
+          const act = d.candidate_action || 'HOLD';
+          const pillCls = d.is_accumulation_chop ? 'pill-chop' : (act === 'LONG' ? 'pill-long' : (act === 'SHORT' ? 'pill-short' : 'pill-hold'));
+          const wp = Number(d.whale_pressure_pct || 0);
+          const sz = d.risk_sizing || {};
+          const szTxt = sz.approved ? `${sz.qty_str} ($${sz.notional_usd})` : '—';
+          return `<tr>
+            <td><b>${d.symbol}</b><div style="font-size:10.5px;color:var(--muted);">${d.change_24h_pct >= 0 ? '+' : ''}${d.change_24h_pct}% 24h</div></td>
+            <td>$${fmtPx(d.live_price)}</td>
+            <td><span class="pill ${d.is_accumulation_chop ? 'pill-chop' : 'pill-hold'}">${d.regime_es || d.regime}</span>
+                <div style="font-size:10.5px;color:var(--muted);">H=${d.hurst} · ADX ${d.adx_m5} · R6h ${d.range_pos_pct}%</div></td>
+            <td class="${wp >= 8 ? 'pos' : (wp <= -8 ? 'neg' : '')}"><b>${wp >= 0 ? '+' : ''}${wp}%</b>
+                <div style="font-size:10.5px;color:var(--muted);">OBI25 ${d.obi_25_pct}%</div></td>
+            <td>${d.funding_rate_bps} bps</td>
+            <td><span class="pill ${pillCls}">${d.is_accumulation_chop ? 'CAJÓN' : act} · ${d.quant_score}</span></td>
+            <td>${(Number(d.win_prob || 0)*100).toFixed(0)}% · <b class="${d.expected_net_r >= 0.3 ? 'pos' : ''}">${d.expected_net_r >= 0 ? '+' : ''}${Number(d.expected_net_r || 0).toFixed(2)}R</b></td>
+            <td style="font-size:11px;">${szTxt}</td>
+            <td>
+              <button class="mini-btn" onclick="manualExec('${d.symbol}','LONG')" title="LONG <= 2%">L</button>
+              <button class="mini-btn" onclick="manualExec('${d.symbol}','SHORT')" title="SHORT <= 2%">S</button>
+            </td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="9" style="color:var(--muted);">Escaneando Libro Nivel 2...</td></tr>';
+
+        // Posiciones abiertas
+        const tbO = document.getElementById('tbOpen');
+        tbO.innerHTML = opens.map(p => {
+          const u = Number(p.unrealized_pnl || 0);
+          return `<tr>
+            <td><b>${p.symbol}</b></td>
+            <td><span class="pill ${p.action === 'LONG' ? 'pill-long' : 'pill-short'}">${p.action} (${p.leverage}x)</span></td>
+            <td>${p.size}</td>
+            <td>$${fmtPx(p.entry_price)}</td>
+            <td>$${fmtPx(p.mark_price)}</td>
+            <td style="font-size:11px;">SL: ${fmtPx(p.sl)}<br/>TP: ${fmtPx(p.tp)}</td>
+            <td class="${u >= 0 ? 'pos' : 'neg'}"><b>${u >= 0 ? '+' : ''}$${u.toFixed(2)}</b></td>
+            <td><button class="mini-btn btn-off" onclick="closePos('${p.symbol}')">Cerrar</button></td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="8" style="color:var(--muted);">Sin posiciones abiertas en Bybit. Vigilando gatillos limpios.</td></tr>';
+
+        // Emboscadas IA
+        const boxA = document.getElementById('boxAmbushes');
+        const cards = st.active_ambushes || [];
+        boxA.innerHTML = cards.map(c => {
+          const armed = c.status === 'AMBUSH_ARMED';
+          return `<div class="ambush-card ${armed ? 'ambush-armed' : 'ambush-veto'}">
+            <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:4px;">
+              <span>${armed ? '🎯 EMBOSCADA ARMADA' : '⛔ VETO IA'} · ${c.symbol} ${c.action} (${c.confidence}%)</span>
+              <span style="color:var(--muted);font-size:11px;">${Math.round((c.remaining_sec||0)/60)}m · TP 1:${c.optimal_tp_ratio}</span>
+            </div>
+            <div style="color:var(--cyan);font-size:11.5px;margin-bottom:3px;">Zona: [$${fmtPx(c.ambush_zone_low)} – $${fmtPx(c.ambush_zone_high)}] · ${c.models_used || ''}</div>
+            <div style="margin-bottom:3px;">${c.commander_thesis || ''}</div>
+            <div style="font-size:11px;color:var(--muted);">🐋 ${c.whale_note || ''}<br/>🐻 ${c.bear_note || ''}</div>
+          </div>`;
+        }).join('') || '<div style="color:var(--muted);font-size:12px;">El Enjambre IA armará aquí las tarjetas de emboscada apenas una moneda supere el filtro matemático Anti-Acumulación.</div>';
+
+        // Eventos
+        document.getElementById('boxEvents').innerHTML = (st.recent_events || []).map(e =>
+          `<div class="ev-item"><span style="color:var(--muted);">[${e.timestamp}]</span> ${e.message}</div>`
+        ).join('');
+
+        // Cerradas
+        document.getElementById('tbClosed').innerHTML = (st.closed_pnl || []).slice(0, 10).map(c => {
+          const pnl = Number(c.closed_pnl || 0);
+          return `<tr>
+            <td><b>${c.symbol}</b></td>
+            <td>${c.position_action}</td>
+            <td style="font-size:11px;">$${fmtPx(c.avg_entry_price)} → $${fmtPx(c.avg_exit_price)}</td>
+            <td class="${pnl >= 0 ? 'pos' : 'neg'}"><b>${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</b></td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="4" style="color:var(--muted);">Aún sin cierres registrados en esta cuenta.</td></tr>';
+      } catch (e) {}
+    }
+
+    async function toggleAuto() {
+      await apiPost('/api/bybit/controls', {auto_trade: !LAST_STATE.auto_trade});
+      refreshState();
+    }
+    async function toggleAi() {
+      await apiPost('/api/bybit/controls', {ai_ambush_enabled: !LAST_STATE.ai_ambush_enabled});
+      refreshState();
+    }
+    async function setMirror(val) {
+      await apiPost('/api/bybit/controls', {mirror_capital_usdt: Number(val)});
+      refreshState();
+    }
+    async function switchMode(mode) {
+      const res = await apiPost('/api/bybit/mode', {mode});
+      if (!res.success) alert(res.error || 'No se pudo cambiar modo');
+      refreshState();
+    }
+    async function forceScan() {
+      await apiPost('/api/bybit/scan', {});
+      refreshState();
+    }
+    async function manualExec(symbol, action) {
+      const res = await apiPost('/api/bybit/execute', {symbol, action});
+      if (!res.success) alert(res.error || 'Bloqueado por Guardián <= 2%');
+      refreshState();
+    }
+    async function closePos(symbol) {
+      await apiPost('/api/bybit/close', {symbol});
+      refreshState();
+    }
+
+    refreshState();
+    setInterval(refreshState, 2500);
+  </script>
+</body>
+</html>

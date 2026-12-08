@@ -16,6 +16,7 @@ powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8010 -
 powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8020 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\hft\web_app.py --port 8020' -WorkingDirectory '%~dp0' }"
 powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8030 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\macro_sniper\web_app.py --port 8030' -WorkingDirectory '%~dp0' }"
 powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8040 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\v4_pro\web_app.py --port 8040' -WorkingDirectory '%~dp0' }"
+powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8050 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\bybit_desk\web_app.py --port 8050 --auto' -WorkingDirectory '%~dp0' }"
 
 echo.
 echo Listo: los 5 paneles estan corriendo de forma independiente en segundo plano.

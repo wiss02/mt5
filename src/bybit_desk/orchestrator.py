@@ -1,0 +1,543 @@
+"""
+Orquestador Central 24/7 de Nexus Bybit v5 (`BybitQuantumOrchestrator`).
+Une:
+- Lazo rápido de gestión de posiciones (`Break-Even +1.35R` y `Candado Real 1:2`) cada 1.5 s.
+- Escáner paralelo de las 10 monedas líquidas (`ThreadPoolExecutor`) con Libro Nivel 2, Cinta y Klines.
+- Encolado asíncrono al Enjambre de Agentes IA (`AmbushSwarmAI`) para pre-armar emboscadas.
+- Disparo instantáneo `< 50 ms` con Doble Cerradura `<= 2.0%` (comisiones Bybit incluidas y Modo Espejo).
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import math
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pandas as pd
+
+from src.bybit_desk.ambush_swarm_ai import AmbushSwarmAI
+from src.bybit_desk.connector_v5 import BybitV5Connector, DEFAULT_BYBIT_UNIVERSE
+from src.bybit_desk.quantum_orderbook_engine import QuantumOrderBookEngine
+from src.bybit_desk.risk_and_trade_manager import BybitCleanTradeManager, BybitRiskGuardian
+
+ROOT = Path(__file__).resolve().parents[2]
+BYBIT_STATE_FILE = ROOT / "data" / "bybit_desk_state.json"
+
+
+def _json_clean(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _json_clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_clean(v) for v in value]
+    if isinstance(value, (datetime, pd.Timestamp)):
+        return value.isoformat()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+class BybitQuantumOrchestrator:
+    """Coordinador autónomo 24/7 para Futuros Perpetuos USDT en Bybit V5."""
+
+    def __init__(
+        self,
+        *,
+        connector: Optional[BybitV5Connector] = None,
+        symbols: Optional[List[str]] = None,
+        risk_pct: float = 2.0,
+        auto_trade: bool = False,
+        mirror_capital_usdt: Optional[float] = 100.0,
+        max_leverage: float = 4.0,
+        state_file: Path = BYBIT_STATE_FILE,
+    ):
+        self._lock = threading.RLock()
+        self.connector = connector or BybitV5Connector()
+        self.symbols: List[str] = list(symbols or DEFAULT_BYBIT_UNIVERSE)
+        self.risk_pct: float = min(2.0, max(0.25, float(risk_pct)))
+        self.auto_trade: bool = bool(auto_trade)
+        self.mirror_capital_usdt: Optional[float] = mirror_capital_usdt
+        self.max_leverage: float = max(1.0, min(10.0, float(max_leverage)))
+        self.state_file = Path(state_file)
+
+        self.quantum_engine = QuantumOrderBookEngine()
+        self.risk_guardian = BybitRiskGuardian(
+            max_risk_pct=self.risk_pct,
+            max_leverage=self.max_leverage,
+        )
+        self.trade_manager = BybitCleanTradeManager()
+        self.ambush_swarm = AmbushSwarmAI()
+
+        # Caché ligero para velas M15 y H1 (refrescadas cada 35s para no saturar API pública)
+        self._htf_cache: Dict[Tuple[str, str], Tuple[float, pd.DataFrame]] = {}
+        self._symbol_cooldown_until: Dict[str, float] = {}
+
+        self.last_wallet: Dict[str, Any] = {}
+        self.last_positions: List[Dict[str, Any]] = []
+        self.last_closed_pnl: List[Dict[str, Any]] = []
+        self.last_radar: List[Dict[str, Any]] = []
+        self.recent_events: List[Dict[str, Any]] = []
+        self.guardian_actions: List[Dict[str, Any]] = []
+        self.scan_cycles: int = 0
+        self.fast_cycles: int = 0
+        self.last_scan_ms: float = 0.0
+        self.last_error: str = ""
+
+        self._stop_event = threading.Event()
+        self._threads: List[threading.Thread] = []
+
+    def push_event(self, level: str, message: str, symbol: str = "") -> None:
+        with self._lock:
+            self.recent_events.insert(0, {
+                "timestamp": datetime.now().strftime("%H:%M:%S"),
+                "level": level,
+                "symbol": symbol,
+                "message": message,
+            })
+            del self.recent_events[60:]
+
+    def connect(self, mode: Optional[str] = None) -> bool:
+        with self._lock:
+            ok = self.connector.connect(mode)
+            if ok:
+                self.last_error = ""
+                self.last_wallet = self.connector.get_wallet_summary()
+                self.last_positions = self.connector.get_open_positions()
+                self.last_closed_pnl = self.connector.get_closed_pnl(limit=30)
+                self.push_event(
+                    "SYSTEM",
+                    f"Conectado a Bybit V5 ({self.connector.active_mode}) | Saldo: {self.last_wallet.get('equity', 0):.2f} USDT.",
+                )
+            else:
+                self.last_error = self.connector.last_error_message
+            self._persist_state_locked()
+            return ok
+
+    def set_controls(
+        self,
+        *,
+        auto_trade: Optional[bool] = None,
+        risk_pct: Optional[float] = None,
+        mirror_capital_usdt: Optional[float] = -1.0,
+        ai_ambush_enabled: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            if auto_trade is not None:
+                self.auto_trade = bool(auto_trade)
+            if risk_pct is not None:
+                self.risk_pct = min(2.0, max(0.25, float(risk_pct)))
+                self.risk_guardian.max_risk_pct = self.risk_pct
+            if mirror_capital_usdt != -1.0:
+                val = float(mirror_capital_usdt or 0.0)
+                self.mirror_capital_usdt = val if val > 0 else None
+            if ai_ambush_enabled is not None:
+                self.ambush_swarm.enabled = bool(ai_ambush_enabled)
+            self._persist_state_locked()
+            return {
+                "auto_trade": self.auto_trade,
+                "risk_pct": self.risk_pct,
+                "mirror_capital_usdt": self.mirror_capital_usdt,
+                "ai_ambush_enabled": self.ambush_swarm.enabled,
+            }
+
+    def _get_cached_klines(self, symbol: str, tf: str, ttl_sec: float = 35.0) -> Optional[pd.DataFrame]:
+        now = time.monotonic()
+        key = (symbol, tf)
+        cached = self._htf_cache.get(key)
+        if cached and (now - cached[0]) < ttl_sec:
+            return cached[1]
+        df = self.connector.get_klines_df(symbol, tf, limit=110)
+        if df is not None and not df.empty:
+            self._htf_cache[key] = (now, df)
+        return df
+
+    def _scan_single_symbol(self, sym: str, ticker: Dict[str, Any]) -> Dict[str, Any]:
+        df_m5 = self.connector.get_klines_df(sym, "M5", limit=110)
+        df_m15 = self._get_cached_klines(sym, "M15", ttl_sec=35.0)
+        df_h1 = self._get_cached_klines(sym, "H1", ttl_sec=90.0)
+        ob = self.connector.get_orderbook_l2(sym, limit=50)
+        tf = self.connector.get_recent_trade_flow(sym, limit=70)
+        return self.quantum_engine.analyze_market(
+            symbol=sym,
+            ticker=ticker,
+            df_m5=df_m5,
+            df_m15=df_m15,
+            df_h1=df_h1,
+            orderbook=ob,
+            trade_flow=tf,
+            max_leverage=self.max_leverage,
+        )
+
+    def _compute_today_realized_pnl(self, closed_rows: List[Dict[str, Any]]) -> float:
+        today_utc = datetime.now(timezone.utc).date()
+        tot = 0.0
+        for r in closed_rows:
+            ts_ms = int(r.get("updated_time_ms") or r.get("created_time_ms") or 0)
+            if ts_ms > 0:
+                dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).date()
+                if dt == today_utc:
+                    tot += float(r.get("closed_pnl") or 0.0)
+        return round(tot, 4)
+
+    def pulse_fast_guardian(self) -> Dict[str, Any]:
+        """Lazo rápido (1.5 s): vigila posiciones abiertas y aplica Break-Even + Candado 1:2."""
+        if not self.connector.is_connected:
+            return {"connected": False, "actions": []}
+        positions = self.connector.get_open_positions()
+        tickers = self.connector.get_batch_tickers(self.symbols) if positions else {}
+        acts = self.trade_manager.monitor_and_manage(self.connector, positions, tickers=tickers)
+        with self._lock:
+            self.last_positions = positions
+            self.fast_cycles += 1
+            for a in acts:
+                self.guardian_actions.insert(0, {"timestamp": datetime.now().strftime("%H:%M:%S"), "message": a})
+                self.push_event("GUARDIAN", a)
+            del self.guardian_actions[40:]
+        return {"connected": True, "open_count": len(positions), "actions": acts}
+
+    def scan_universe(self) -> Dict[str, Any]:
+        """Escanea en paralelo las 10 monedas, alimenta Emboscadas IA y ejecuta gatillos autorizados."""
+        t0 = time.perf_counter()
+        if not self.connector.is_connected:
+            self.connect()
+
+        wallet = self.connector.get_wallet_summary() if self.connector.is_connected else {}
+        positions = self.connector.get_open_positions() if self.connector.is_connected else []
+        closed_pnl = self.connector.get_closed_pnl(limit=35) if self.connector.is_connected else []
+        today_pnl = self._compute_today_realized_pnl(closed_pnl)
+        tickers = self.connector.get_batch_tickers(self.symbols)
+
+        dossiers: List[Dict[str, Any]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            futs = {
+                pool.submit(self._scan_single_symbol, sym, tickers.get(sym, {})): sym
+                for sym in self.symbols
+                if sym in tickers
+            }
+            for fut in concurrent.futures.as_completed(futs):
+                try:
+                    res = fut.result()
+                    if res.get("success"):
+                        dossiers.append(res)
+                except Exception:
+                    pass
+
+        dossiers.sort(key=lambda r: (-int(r.get("quant_score") or 0), r.get("symbol", "")))
+
+        wallet_eq = float(wallet.get("equity") or 0.0)
+        eff_cap = self.risk_guardian.resolve_effective_capital(wallet_eq, self.mirror_capital_usdt)
+
+        # Evaluar dimensionamiento real <= 2.0% y estado de emboscada IA para cada moneda
+        executions: List[Dict[str, Any]] = []
+        top_for_ai: List[Dict[str, Any]] = []
+
+        for d in dossiers:
+            sym = d["symbol"]
+            act = d["candidate_action"]
+            spec = self.connector.get_symbol_spec(sym) or {}
+
+            if act in ("LONG", "SHORT") and spec and wallet_eq > 0:
+                sizing = self.risk_guardian.size_and_validate(
+                    symbol=sym,
+                    action=act,
+                    entry_price=float(d["entry_price"]),
+                    sl_price=float(d["sl_price"]),
+                    tp_price=float(d["tp_price"]),
+                    spec=spec,
+                    wallet_equity=wallet_eq,
+                    open_positions=positions,
+                    requested_risk_pct=self.risk_pct,
+                    mirror_capital_usdt=self.mirror_capital_usdt,
+                    realized_pnl_today=today_pnl,
+                )
+            else:
+                sizing = {"approved": False, "reason": d.get("veto_es") or "En espera.", "qty": 0.0}
+
+            d["risk_sizing"] = sizing
+            auth = self.ambush_swarm.check_instant_execution_authorization(d)
+            d["ambush_auth"] = auth
+
+            if d.get("math_approved") and sizing.get("approved") and not d.get("is_accumulation_chop"):
+                top_for_ai.append(d)
+
+            # Disparo instantáneo si Auto-Trade está encendido, riesgo <= 2% aprobado y Emboscada IA autorizada
+            if (
+                self.auto_trade
+                and self.connector.is_connected
+                and d.get("math_approved")
+                and sizing.get("approved")
+                and auth.get("authorized")
+                and time.monotonic() >= self._symbol_cooldown_until.get(sym, 0.0)
+            ):
+                exec_res = self._execute_dossier(
+                    dossier=d,
+                    tp_ratio_override=auth.get("tp_ratio"),
+                    tag_source=f"{auth.get('source', 'AMBUSH')}-{auth.get('confidence', d['quant_score'])}",
+                    wallet_eq=wallet_eq,
+                    open_positions=positions,
+                    today_pnl=today_pnl,
+                )
+                if exec_res.get("success"):
+                    executions.append(exec_res)
+                    positions = self.connector.get_open_positions()
+                    self.ambush_swarm.consume_ambush(sym)
+
+        # Enviar la mejor candidata limpia al hilo asíncrono del Enjambre IA para armar Emboscada
+        for cand in top_for_ai[:2]:
+            def _on_card(card: Dict[str, Any]) -> None:
+                st = card.get("status")
+                icon = "🎯" if st == "AMBUSH_ARMED" else "🛡️"
+                self.push_event(
+                    "AMBUSH" if st == "AMBUSH_ARMED" else "VETO",
+                    f"{icon} [{st} · {card.get('symbol')} {card.get('action')} · {card.get('confidence')}%] "
+                    f"Zona [{card.get('ambush_zone_low')} – {card.get('ambush_zone_high')}] | {card.get('commander_thesis')}",
+                    symbol=str(card.get("symbol") or ""),
+                )
+
+            if self.ambush_swarm.enqueue_ambush_audit(cand, on_done=_on_card):
+                break
+
+        with self._lock:
+            self.last_wallet = wallet
+            self.last_positions = positions
+            self.last_closed_pnl = closed_pnl
+            self.last_radar = dossiers
+            self.scan_cycles += 1
+            self.last_scan_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            snap = self._persist_state_locked(effective_capital=eff_cap, today_pnl=today_pnl)
+            snap["executions"] = executions
+            return snap
+
+    def _execute_dossier(
+        self,
+        *,
+        dossier: Dict[str, Any],
+        tp_ratio_override: Optional[float],
+        tag_source: str,
+        wallet_eq: float,
+        open_positions: List[Dict[str, Any]],
+        today_pnl: float,
+    ) -> Dict[str, Any]:
+        sym = dossier["symbol"]
+        act = dossier["candidate_action"]
+        entry_px = float(dossier["entry_price"])
+        sl_px = float(dossier["sl_price"])
+        sl_dist = abs(entry_px - sl_px)
+        tp_r = float(tp_ratio_override or dossier.get("tp_ratio") or 2.08)
+        tp_px = (entry_px + sl_dist * tp_r) if act == "LONG" else (entry_px - sl_dist * tp_r)
+
+        spec = self.connector.get_symbol_spec(sym)
+        if not spec:
+            return {"success": False, "error": f"Sin especificación de contrato para {sym}."}
+
+        sizing = self.risk_guardian.size_and_validate(
+            symbol=sym,
+            action=act,
+            entry_price=entry_px,
+            sl_price=sl_px,
+            tp_price=tp_px,
+            spec=spec,
+            wallet_equity=wallet_eq,
+            open_positions=open_positions,
+            requested_risk_pct=self.risk_pct,
+            mirror_capital_usdt=self.mirror_capital_usdt,
+            realized_pnl_today=today_pnl,
+        )
+        if not sizing.get("approved"):
+            return {"success": False, "error": sizing.get("reason", "Bloqueado por Guardián <= 2%.")}
+
+        link_id = f"NX5-{sym[:6]}-{int(time.time() * 1000) % 10_000_000}"
+        res = self.connector.place_linear_order(
+            symbol=sym,
+            action=act,
+            qty=float(sizing["qty"]),
+            sl_price=float(sizing["sl_price"]),
+            tp_price=float(sizing["tp_price"]),
+            order_link_id=link_id,
+            max_leverage=int(self.max_leverage),
+        )
+        if res.get("success"):
+            self._symbol_cooldown_until[sym] = time.monotonic() + 90.0
+            self.trade_manager.register_entry(
+                mode=self.connector.active_mode,
+                symbol=sym,
+                action=act,
+                entry_price=entry_px,
+                sl_price=float(res["sl"]),
+                tp_price=float(res["tp"]),
+                trade_style=str(dossier.get("trade_style") or "DIRECT_1_TO_2"),
+                is_counter_trend=bool(dossier.get("is_counter_trend")),
+            )
+            self.push_event(
+                "EXECUTION",
+                f"🚀 [{tag_source}] {sym} {act} {sizing['qty_str']} (${sizing['notional_usd']} · {sizing['effective_leverage']}x) "
+                f"| SL {res['sl']} | TP {res['tp']} | Riesgo c/comisión ${sizing['actual_risk_usdt']} ({sizing['actual_risk_pct']}%).",
+                symbol=sym,
+            )
+        else:
+            self.push_event("ERROR", f"Rechazo Bybit en {sym}: {res.get('error')}", symbol=sym)
+        return res
+
+    def execute_manual_order(self, symbol: str, action: Optional[str] = None) -> Dict[str, Any]:
+        """Ejecuta una orden manual desde la Sala Web 8050 pasando por la Doble Cerradura <= 2.0%."""
+        with self._lock:
+            sym = (symbol or "").strip().upper()
+            target = next((d for d in self.last_radar if d.get("symbol") == sym), None)
+            if not target:
+                tickers = self.connector.get_batch_tickers([sym])
+                if sym not in tickers:
+                    return {"success": False, "error": f"Símbolo {sym} no disponible."}
+                target = self._scan_single_symbol(sym, tickers[sym])
+            if not target or not target.get("success"):
+                return {"success": False, "error": f"No hay lectura válida para {sym}."}
+
+            chosen_act = (action or target.get("candidate_action") or "").upper()
+            if chosen_act not in ("LONG", "SHORT"):
+                return {"success": False, "error": f"{sym} no tiene dirección activa; elige LONG o SHORT."}
+
+            d_copy = dict(target)
+            if chosen_act != d_copy.get("candidate_action"):
+                px = float(d_copy["live_price"])
+                dist = max(abs(px - float(d_copy["sl_price"])), px * 0.008)
+                d_copy["candidate_action"] = chosen_act
+                d_copy["entry_price"] = px
+                d_copy["sl_price"] = (px - dist) if chosen_act == "LONG" else (px + dist)
+                d_copy["tp_price"] = (px + dist * 2.08) if chosen_act == "LONG" else (px - dist * 2.08)
+
+            wallet = self.connector.get_wallet_summary()
+            positions = self.connector.get_open_positions()
+            today_pnl = self._compute_today_realized_pnl(self.last_closed_pnl)
+            return self._execute_dossier(
+                dossier=d_copy,
+                tp_ratio_override=2.08,
+                tag_source="MANUAL-2PCT",
+                wallet_eq=float(wallet.get("equity") or 0.0),
+                open_positions=positions,
+                today_pnl=today_pnl,
+            )
+
+    def close_symbol_position(self, symbol: str) -> Dict[str, Any]:
+        with self._lock:
+            sym = (symbol or "").strip().upper()
+            positions = self.connector.get_open_positions()
+            for p in positions:
+                if p["symbol"] == sym:
+                    ok, msg = self.connector.close_position_market(
+                        symbol=sym,
+                        action=p["action"],
+                        qty=float(p["size"]),
+                        position_idx=int(p.get("position_idx") or 0),
+                    )
+                    if ok:
+                        self.push_event("EXECUTION", f"🛑 Posición cerrada manualmente en {sym} ({p['action']}).", symbol=sym)
+                    return {"success": ok, "message": msg}
+            return {"success": False, "error": f"No hay posición abierta en {sym}."}
+
+    def build_state_snapshot(
+        self,
+        *,
+        effective_capital: Optional[float] = None,
+        today_pnl: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            w_eq = float(self.last_wallet.get("equity") or 0.0)
+            eff_cap = (
+                effective_capital
+                if effective_capital is not None
+                else self.risk_guardian.resolve_effective_capital(w_eq, self.mirror_capital_usdt)
+            )
+            t_pnl = (
+                today_pnl
+                if today_pnl is not None
+                else self._compute_today_realized_pnl(self.last_closed_pnl)
+            )
+            wins = sum(1 for r in self.last_closed_pnl if float(r.get("closed_pnl") or 0) > 0)
+            losses = sum(1 for r in self.last_closed_pnl if float(r.get("closed_pnl") or 0) < 0)
+            net_closed = round(sum(float(r.get("closed_pnl") or 0) for r in self.last_closed_pnl), 4)
+
+            return _json_clean({
+                "last_update": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "connected": self.connector.is_connected,
+                "mode": self.connector.active_mode,
+                "last_error": self.last_error,
+                "auto_trade": self.auto_trade,
+                "risk_pct": self.risk_pct,
+                "max_leverage": self.max_leverage,
+                "mirror_capital_usdt": self.mirror_capital_usdt,
+                "effective_capital_usdt": round(eff_cap, 2),
+                "max_risk_per_trade_usdt": round(eff_cap * (self.risk_pct / 100.0), 2),
+                "ai_ambush_enabled": self.ambush_swarm.enabled,
+                "ai_busy_symbol": self.ambush_swarm.busy_symbol,
+                "wallet": self.last_wallet,
+                "today_realized_pnl": t_pnl,
+                "stats": {
+                    "closed_count": len(self.last_closed_pnl),
+                    "wins": wins,
+                    "losses": losses,
+                    "win_rate_pct": round((wins / len(self.last_closed_pnl)) * 100.0, 1) if self.last_closed_pnl else 0.0,
+                    "net_closed_pnl_usdt": net_closed,
+                },
+                "open_positions": self.last_positions,
+                "active_ambushes": self.ambush_swarm.get_active_ambushes(),
+                "ambush_audit_log": self.ambush_swarm.audit_log[:15],
+                "radar": self.last_radar,
+                "guardian_actions": self.guardian_actions[:20],
+                "recent_events": self.recent_events[:35],
+                "closed_pnl": self.last_closed_pnl[:25],
+                "telemetry": {
+                    "scan_cycles": self.scan_cycles,
+                    "fast_cycles": self.fast_cycles,
+                    "last_scan_ms": self.last_scan_ms,
+                },
+            })
+
+    def _persist_state_locked(
+        self,
+        *,
+        effective_capital: Optional[float] = None,
+        today_pnl: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        snap = self.build_state_snapshot(effective_capital=effective_capital, today_pnl=today_pnl)
+        try:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_file.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(snap, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.state_file)
+        except Exception:
+            pass
+        return snap
+
+    def start_background_loops(self) -> None:
+        if self._threads:
+            return
+        self._stop_event.clear()
+
+        def _fast_loop() -> None:
+            while not self._stop_event.is_set():
+                try:
+                    self.pulse_fast_guardian()
+                except Exception:
+                    pass
+                self._stop_event.wait(1.5)
+
+        def _scan_loop() -> None:
+            while not self._stop_event.is_set():
+                try:
+                    self.scan_universe()
+                except Exception as exc:
+                    self.last_error = str(exc)
+                self._stop_event.wait(4.5)
+
+        t_fast = threading.Thread(target=_fast_loop, daemon=True, name="BybitFast1_5s")
+        t_scan = threading.Thread(target=_scan_loop, daemon=True, name="BybitScan4_5s")
+        self._threads = [t_fast, t_scan]
+        for t in self._threads:
+            t.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
