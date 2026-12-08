@@ -51,11 +51,44 @@ class AmbushSwarmAI:
         self.enabled: bool = True
         self.allow_elite_quant_fallback: bool = True
         self.busy_symbol: Optional[str] = None
+        self.ai_phase: str = "IDLE"
+        self.ai_target_symbol: str = ""
+        self.ai_target_action: str = ""
+        self.ai_started_epoch: float = 0.0
+        self.ai_current_thought: str = "Escaneando los 10 libros de órdenes Nivel 2 en busca de desequilibrio institucional..."
+        self.thought_stream: List[Dict[str, Any]] = []
         self._in_flight: set[str] = set()
         self._last_audit_epoch: Dict[str, float] = {}
         self.ambushes: Dict[str, Dict[str, Any]] = {}
         self.audit_log: List[Dict[str, Any]] = []
         self._load_disk()
+
+    def push_thought(self, agent: str, avatar: str, symbol: str, text: str) -> None:
+        with self._lock:
+            self.ai_current_thought = text
+            self.thought_stream.insert(0, {
+                "timestamp": datetime.now().strftime("%H:%M:%S"),
+                "agent": agent,
+                "avatar": avatar,
+                "symbol": symbol,
+                "text": text,
+            })
+            del self.thought_stream[35:]
+
+    def get_live_brain_telemetry(self) -> Dict[str, Any]:
+        with self._lock:
+            elapsed = round(max(0.0, time.time() - self.ai_started_epoch), 1) if self.ai_started_epoch > 0 and self.busy_symbol else 0.0
+            return {
+                "enabled": self.enabled,
+                "busy": bool(self.busy_symbol),
+                "busy_symbol": self.busy_symbol,
+                "phase": self.ai_phase if self.busy_symbol else "RADAR_HUNTING",
+                "target_symbol": self.ai_target_symbol,
+                "target_action": self.ai_target_action,
+                "elapsed_sec": elapsed,
+                "current_thought": self.ai_current_thought,
+                "thought_stream": list(self.thought_stream[:20]),
+            }
 
     @property
     def bridge(self):
@@ -155,7 +188,18 @@ class AmbushSwarmAI:
         with self._lock:
             self._in_flight.add(key)
             self.busy_symbol = f"{sym} ({act})"
+            self.ai_target_symbol = sym
+            self.ai_target_action = act
+            self.ai_started_epoch = time.time()
+            self.ai_phase = "STEP_1_BEAR_CRITIC"
             self._last_audit_epoch[key] = time.time()
+
+        self.push_thought(
+            "Whale & Structure Scout",
+            "🐋",
+            sym,
+            f"Detectada oportunidad en {sym} ({act} · Score {snap.get('quant_score')}): Ballenas L2 {snap.get('whale_pressure_pct'):+.1f}%, Hurst {snap.get('hurst')}. Pasando expediente al Abogado del Diablo...",
+        )
 
         def _worker() -> None:
             try:
@@ -167,6 +211,8 @@ class AmbushSwarmAI:
                     self._in_flight.discard(key)
                     if self.busy_symbol == f"{sym} ({act})":
                         self.busy_symbol = None
+                        self.ai_phase = "RADAR_HUNTING"
+                        self.ai_started_epoch = 0.0
 
         threading.Thread(target=_worker, daemon=True, name=f"BybitAmbush-{sym}").start()
         return True
@@ -234,6 +280,12 @@ class AmbushSwarmAI:
             f'  "severity": "LOW" | "MEDIUM" | "HIGH",\n'
             f'  "critique": "máx 2 frases directas en español con niveles y lectura de ballenas L2"'
         )
+        self.push_thought(
+            "Crypto BearCritic",
+            "🐻",
+            sym,
+            f"Auditando trampas de liquidez, muros contrarios L2 y riesgo de serrucho en {sym} ({act})...",
+        )
         bear_res = self.bridge.invoke_with_fallback(
             role_key="bear_critic",
             prompt=bear_prompt,
@@ -250,6 +302,21 @@ class AmbushSwarmAI:
             total_sec += float(bear_res.get("elapsed_sec", 0.0) or 0.0)
             parsed_bear = _extract_json_object(bear_res.get("text", "")) or {}
             bear_text = str(parsed_bear.get("critique") or bear_res.get("text", "")[:240]).strip()
+            self.push_thought(
+                f"BearCritic ({bear_model})",
+                "🐻",
+                sym,
+                f"Severidad {parsed_bear.get('severity', 'LOW')}: {bear_text}",
+            )
+
+        with self._lock:
+            self.ai_phase = "STEP_2_COMMANDER"
+        self.push_thought(
+            "Ambush Commander (CIO)",
+            "👑",
+            sym,
+            f"Evaluando veredicto final (>= {self.min_arm_confidence}%) y calculando banda exacta de emboscada para {sym}...",
+        )
 
         bear_trap = bool(parsed_bear.get("trap_detected"))
         bear_sev = str(parsed_bear.get("severity") or "LOW").upper()
@@ -354,6 +421,12 @@ class AmbushSwarmAI:
             self.audit_log.insert(0, dict(card))
             del self.audit_log[40:]
             self._save_disk()
+        self.push_thought(
+            "Ambush Commander (CIO)",
+            "🎯" if card.get("status") == "AMBUSH_ARMED" else "⛔",
+            sym,
+            f"[{card.get('status')} · {card.get('confidence')}%] {card.get('commander_thesis')}",
+        )
         return card
 
     def check_instant_execution_authorization(self, dossier: Dict[str, Any]) -> Dict[str, Any]:

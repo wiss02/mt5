@@ -433,6 +433,8 @@ class BybitV5Connector:
                 "ask_depth_25_usd": round(ask_usd_25, 2),
                 "whale_bid_wall": {"price": max_bid_wall[0], "usdt": round(max_bid_wall[2], 2)},
                 "whale_ask_wall": {"price": max_ask_wall[0], "usdt": round(max_ask_wall[2], 2)},
+                "top_bids": [{"price": p, "qty": q, "usdt": round(u, 2)} for p, q, u in bids[:14]],
+                "top_asks": [{"price": p, "qty": q, "usdt": round(u, 2)} for p, q, u in asks[:14]],
             }
         except Exception:
             return {"success": False, "symbol": sym}

@@ -114,28 +114,31 @@ def kolmogorov_barrier_win_prob(
     tp_dist_bps: float,
 ) -> float:
     """
-    Solución analítica de la ecuación backward de Kolmogorov para movimiento browniano con deriva:
-    P(tau_TP < tau_SL) = (1 - exp(-2 * mu * a / sigma^2)) / (1 - exp(-2 * mu * (a + b) / sigma^2))
-    donde a = distancia al SL (>0), b = distancia al TP (>0), mu = deriva favorable.
+    Solución analítica de la ecuación backward de Kolmogorov con amortiguamiento realista
+    de deriva por horizonte multi-vela (Ornstein-Uhlenbeck velocity decay):
+    Evita saturaciones irreales (94%) cuando las barreras SL/TP están a varias velas M5.
     """
     a = max(float(sl_dist_bps), 1.0)
     b = max(float(tp_dist_bps), 1.0)
-    var = max(float(sigma_bps_per_bar) ** 2, 4.0)
-    mu = float(drift_bps_per_bar)
+    sigma = max(float(sigma_bps_per_bar), 3.0)
+    # Número estimado de velas M5 hasta resolver la barrera -> amortigua persistencia de la deriva
+    est_bars = max(1.5, ((a * b) / max(sigma ** 2, 4.0)) ** 0.5)
+    eff_mu = float(drift_bps_per_bar) / (1.0 + 0.55 * est_bars)
+    var = max(sigma ** 2, 4.0)
 
     base_neutral = a / (a + b)
-    gamma = (2.0 * mu) / var
+    gamma = (2.0 * eff_mu) / var
     if abs(gamma * (a + b)) < 1e-4:
-        return round(max(0.05, min(0.95, base_neutral)), 4)
+        return round(max(0.08, min(0.84, base_neutral)), 4)
 
-    arg_a = max(-35.0, min(35.0, -gamma * a))
-    arg_ab = max(-35.0, min(35.0, -gamma * (a + b)))
+    arg_a = max(-12.0, min(12.0, -gamma * a))
+    arg_ab = max(-12.0, min(12.0, -gamma * (a + b)))
     denom = 1.0 - math.exp(arg_ab)
     if abs(denom) < 1e-9:
-        return round(max(0.05, min(0.95, base_neutral)), 4)
+        return round(max(0.08, min(0.84, base_neutral)), 4)
 
     prob = (1.0 - math.exp(arg_a)) / denom
-    return round(max(0.05, min(0.94, prob)), 4)
+    return round(max(0.08, min(0.84, prob)), 4)
 
 
 class QuantumOrderBookEngine:

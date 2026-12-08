@@ -302,6 +302,18 @@ class BybitQuantumOrchestrator:
             if self.ambush_swarm.enqueue_ambush_audit(cand, on_done=_on_card):
                 break
 
+        if not self.ambush_swarm.busy_symbol and dossiers:
+            lead = dossiers[0]
+            chop_cnt = sum(1 for x in dossiers if x.get("is_accumulation_chop"))
+            self.ambush_swarm.push_thought(
+                "Radar Cuántico L2",
+                "📡",
+                lead["symbol"],
+                f"Barrido #{self.scan_cycles + 1} ({len(dossiers)} libros L2): líder {lead['symbol']} "
+                f"({lead['candidate_action']} · Score {lead['quant_score']} · Ballenas {lead['whale_pressure_pct']:+.1f}% · "
+                f"Hurst {lead['hurst']}) | {chop_cnt} en acumulación descartada(s).",
+            )
+
         with self._lock:
             self.last_wallet = wallet
             self.last_positions = positions
@@ -438,6 +450,52 @@ class BybitQuantumOrchestrator:
                     return {"success": ok, "message": msg}
             return {"success": False, "error": f"No hay posición abierta en {sym}."}
 
+    def get_symbol_focus_inspect(self, symbol: Optional[str] = None) -> Dict[str, Any]:
+        """Devuelve velas M5 con EMAs/VWAP, escalera real Nivel 2 (14 Bids / 14 Asks), cinta y tarjeta IA de la moneda en foco."""
+        with self._lock:
+            radar_copy = list(self.last_radar)
+            ai_target = self.ambush_swarm.ai_target_symbol if self.ambush_swarm.busy_symbol else ""
+            chosen = (symbol or ai_target or (radar_copy[0]["symbol"] if radar_copy else "XAUTUSDT")).strip().upper()
+            dossier = next((d for d in radar_copy if d.get("symbol") == chosen), None)
+            card = self.ambush_swarm.ambushes.get(chosen)
+            open_pos = next((p for p in self.last_positions if p.get("symbol") == chosen), None)
+
+        df = self.connector.get_klines_df(chosen, "M5", limit=65)
+        candles_out: List[Dict[str, Any]] = []
+        if df is not None and len(df) >= 15:
+            import ta
+            e9 = ta.trend.ema_indicator(df["close"], window=9)
+            e21 = ta.trend.ema_indicator(df["close"], window=21)
+            tp_s = (df["high"] + df["low"] + df["close"]) / 3.0
+            vol_s = df["turnover"].clip(lower=1.0)
+            vwap_s = (tp_s * vol_s).cumsum() / vol_s.cumsum()
+            tail = df.iloc[-52:].copy()
+            for idx in tail.index:
+                candles_out.append({
+                    "t": int(df.loc[idx, "ts_ms"]),
+                    "o": float(df.loc[idx, "open"]),
+                    "h": float(df.loc[idx, "high"]),
+                    "l": float(df.loc[idx, "low"]),
+                    "c": float(df.loc[idx, "close"]),
+                    "v": float(df.loc[idx, "turnover"]),
+                    "ema9": float(e9.loc[idx]) if pd.notna(e9.loc[idx]) else float(df.loc[idx, "close"]),
+                    "ema21": float(e21.loc[idx]) if pd.notna(e21.loc[idx]) else float(df.loc[idx, "close"]),
+                    "vwap": float(vwap_s.loc[idx]) if pd.notna(vwap_s.loc[idx]) else float(df.loc[idx, "close"]),
+                })
+
+        ob = self.connector.get_orderbook_l2(chosen, limit=25)
+        tf = self.connector.get_recent_trade_flow(chosen, limit=60)
+        return _json_clean({
+            "success": True,
+            "symbol": chosen,
+            "candles": candles_out,
+            "orderbook": ob,
+            "trade_flow": tf,
+            "dossier": dossier,
+            "ambush_card": card,
+            "open_position": open_pos,
+        })
+
     def build_state_snapshot(
         self,
         *,
@@ -473,6 +531,7 @@ class BybitQuantumOrchestrator:
                 "max_risk_per_trade_usdt": round(eff_cap * (self.risk_pct / 100.0), 2),
                 "ai_ambush_enabled": self.ambush_swarm.enabled,
                 "ai_busy_symbol": self.ambush_swarm.busy_symbol,
+                "ai_telemetry": self.ambush_swarm.get_live_brain_telemetry(),
                 "wallet": self.last_wallet,
                 "today_realized_pnl": t_pnl,
                 "stats": {

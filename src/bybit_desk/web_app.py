@@ -11,7 +11,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -67,7 +67,8 @@ class BybitDeskHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         orch = get_orchestrator()
         if path in ("/", "/index.html"):
             html = (STATIC_DIR / "index.html").read_bytes()
@@ -78,8 +79,32 @@ class BybitDeskHandler(BaseHTTPRequestHandler):
             self.wfile.write(html)
             return
 
+        if path == "/bybit_ui.css" and (STATIC_DIR / "bybit_ui.css").exists():
+            css = (STATIC_DIR / "bybit_ui.css").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css; charset=utf-8")
+            self.send_header("Content-Length", str(len(css)))
+            self.end_headers()
+            self.wfile.write(css)
+            return
+
+        if path == "/bybit_ui.js" and (STATIC_DIR / "bybit_ui.js").exists():
+            js = (STATIC_DIR / "bybit_ui.js").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(js)))
+            self.end_headers()
+            self.wfile.write(js)
+            return
+
         if path == "/api/bybit/state":
             self._send_json(orch.build_state_snapshot())
+            return
+
+        if path == "/api/bybit/focus":
+            qs = parse_qs(parsed.query)
+            sym = (qs.get("symbol") or [None])[0]
+            self._send_json(orch.get_symbol_focus_inspect(sym))
             return
 
         self._send_json({"error": "Ruta no encontrada."}, status=404)
