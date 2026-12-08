@@ -454,14 +454,16 @@ class BybitV5Connector:
             whale_buy_prints = 0
             whale_sell_prints = 0
             times: List[int] = []
-            for tr in rows:
+            prints_out: List[Dict[str, Any]] = []
+            for idx_tr, tr in enumerate(rows):
                 px = float(tr.get("price") or 0.0)
                 sz = float(tr.get("size") or 0.0)
                 notional = px * sz
                 t_ms = int(tr.get("time") or 0)
                 if t_ms > 0:
                     times.append(t_ms)
-                if str(tr.get("side") or "").lower() == "buy":
+                is_buy_tr = str(tr.get("side") or "").lower() == "buy"
+                if is_buy_tr:
                     buy_usd += notional
                     if notional >= 15_000.0:
                         whale_buy_prints += 1
@@ -469,6 +471,16 @@ class BybitV5Connector:
                     sell_usd += notional
                     if notional >= 15_000.0:
                         whale_sell_prints += 1
+                if idx_tr < 18:
+                    t_lbl = time.strftime("%H:%M:%S", time.localtime(t_ms / 1000.0)) if t_ms > 0 else ""
+                    prints_out.append({
+                        "time": t_lbl,
+                        "side": "BUY" if is_buy_tr else "SELL",
+                        "price": px,
+                        "qty": sz,
+                        "usdt": round(notional, 2),
+                        "is_whale": notional >= 10_000.0,
+                    })
 
             tot = buy_usd + sell_usd
             delta_pct = ((buy_usd - sell_usd) / tot * 100.0) if tot > 0 else 0.0
@@ -483,6 +495,7 @@ class BybitV5Connector:
                 "trades_per_sec": round(len(rows) / span_sec, 2),
                 "whale_buy_prints": whale_buy_prints,
                 "whale_sell_prints": whale_sell_prints,
+                "recent_prints": prints_out,
             }
         except Exception:
             return {"success": False, "symbol": sym, "aggressor_delta_pct": 0.0}

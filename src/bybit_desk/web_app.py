@@ -17,9 +17,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from plotly.offline import get_plotlyjs
+
 from src.bybit_desk.orchestrator import BybitQuantumOrchestrator, _json_clean
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+VENDOR_STATIC = ROOT / "src" / "web" / "static" / "vendor"
+_PLOTLY_BYTES: bytes | None = None
 _ORCHESTRATOR: BybitQuantumOrchestrator | None = None
 
 
@@ -97,6 +101,34 @@ class BybitDeskHandler(BaseHTTPRequestHandler):
             self.wfile.write(js)
             return
 
+        if path == "/assets/plotly.js":
+            global _PLOTLY_BYTES
+            if _PLOTLY_BYTES is None:
+                _PLOTLY_BYTES = get_plotlyjs().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(_PLOTLY_BYTES)))
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.end_headers()
+            self.wfile.write(_PLOTLY_BYTES)
+            return
+
+        vendor_map = {
+            "/assets/vendor/bootstrap.min.css": (VENDOR_STATIC / "bootstrap.min.css", "text/css; charset=utf-8"),
+            "/assets/vendor/bootstrap.bundle.min.js": (VENDOR_STATIC / "bootstrap.bundle.min.js", "application/javascript; charset=utf-8"),
+            "/assets/vendor/bootstrap-icons.min.css": (VENDOR_STATIC / "bootstrap-icons.min.css", "text/css; charset=utf-8"),
+            "/assets/vendor/fonts/bootstrap-icons.woff2": (VENDOR_STATIC / "fonts" / "bootstrap-icons.woff2", "font/woff2"),
+        }
+        if path in vendor_map and vendor_map[path][0].exists():
+            raw_v = vendor_map[path][0].read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", vendor_map[path][1])
+            self.send_header("Content-Length", str(len(raw_v)))
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.end_headers()
+            self.wfile.write(raw_v)
+            return
+
         if path == "/api/bybit/state":
             self._send_json(orch.build_state_snapshot())
             return
@@ -104,7 +136,8 @@ class BybitDeskHandler(BaseHTTPRequestHandler):
         if path == "/api/bybit/focus":
             qs = parse_qs(parsed.query)
             sym = (qs.get("symbol") or [None])[0]
-            self._send_json(orch.get_symbol_focus_inspect(sym))
+            tf = (qs.get("tf") or ["M5"])[0]
+            self._send_json(orch.get_symbol_focus_inspect(sym, timeframe=tf))
             return
 
         self._send_json({"error": "Ruta no encontrada."}, status=404)

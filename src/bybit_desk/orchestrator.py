@@ -58,7 +58,11 @@ class BybitQuantumOrchestrator:
     ):
         self._lock = threading.RLock()
         self.connector = connector or BybitV5Connector()
-        self.symbols: List[str] = list(symbols or DEFAULT_BYBIT_UNIVERSE)
+        self.core_symbols: List[str] = list(symbols or DEFAULT_BYBIT_UNIVERSE)
+        self.symbols: List[str] = list(self.core_symbols)
+        self.dynamic_discovery: bool = (symbols is None)
+        self.total_exchange_markets: int = 0
+        self._last_universe_refresh_mono: float = 0.0
         self.risk_pct: float = min(2.0, max(0.25, float(risk_pct)))
         self.auto_trade: bool = bool(auto_trade)
         self.mirror_capital_usdt: Optional[float] = mirror_capital_usdt
@@ -257,10 +261,37 @@ class BybitQuantumOrchestrator:
         positions = self.connector.get_open_positions() if self.connector.is_connected else []
         closed_pnl = self.connector.get_closed_pnl(limit=35) if self.connector.is_connected else []
         today_pnl = self._compute_today_realized_pnl(closed_pnl)
-        tickers = self.connector.get_batch_tickers(self.symbols)
+
+        # Leer TODOS los ~450+ contratos perpetuos USDT de Bybit en 1 sola petición para cazar explosiones en vivo
+        all_tickers = self.connector.get_batch_tickers(None)
+        if all_tickers:
+            self.total_exchange_markets = len(all_tickers)
+            if self.dynamic_discovery and (time.monotonic() - self._last_universe_refresh_mono) >= 45.0:
+                specs = self.connector.load_instrument_specs(force=False)
+                open_syms = [p["symbol"] for p in positions]
+                base_set = list(dict.fromkeys(open_syms + self.core_symbols))
+                # Buscar las 8 monedas extra con mayor actividad explosiva (Volumen 24h >= $22M y spread <= 8.5 bps)
+                hot_candidates = []
+                for s_k, tk_v in all_tickers.items():
+                    if s_k in base_set or not s_k.endswith("USDT"):
+                        continue
+                    if specs and s_k not in specs:
+                        continue
+                    vol24 = float(tk_v.get("turnover_24h_usd") or 0.0)
+                    sp_bps = float(tk_v.get("spread_bps") or 99.0)
+                    chg = abs(float(tk_v.get("change_24h_pct") or 0.0))
+                    if vol24 >= 22_000_000.0 and sp_bps <= 8.5:
+                        heat_rank = chg * math.log10(max(10.0, vol24 / 1_000_000.0))
+                        hot_candidates.append((heat_rank, s_k))
+                hot_candidates.sort(reverse=True)
+                extra_hot = [s_k for _, s_k in hot_candidates[:8]]
+                self.symbols = (base_set + extra_hot)[:18]
+                self._last_universe_refresh_mono = time.monotonic()
+
+        tickers = {s: all_tickers[s] for s in self.symbols if s in all_tickers} if all_tickers else self.connector.get_batch_tickers(self.symbols)
 
         dossiers: List[Dict[str, Any]] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             futs = {
                 pool.submit(self._scan_single_symbol, sym, tickers.get(sym, {})): sym
                 for sym in self.symbols
@@ -516,8 +547,11 @@ class BybitQuantumOrchestrator:
                     return {"success": ok, "message": msg}
             return {"success": False, "error": f"No hay posición abierta en {sym}."}
 
-    def get_symbol_focus_inspect(self, symbol: Optional[str] = None) -> Dict[str, Any]:
-        """Devuelve velas M5 con EMAs/VWAP, escalera real Nivel 2 (14 Bids / 14 Asks), cinta y tarjeta IA de la moneda en foco."""
+    def get_symbol_focus_inspect(self, symbol: Optional[str] = None, timeframe: str = "M5") -> Dict[str, Any]:
+        """Devuelve velas (M1/M5/M15/H1) con EMAs/VWAP, escalera real Nivel 2, cinta y tarjeta IA de la moneda en foco."""
+        tf_clean = (timeframe or "M5").strip().upper()
+        if tf_clean not in ("M1", "M5", "M15", "H1"):
+            tf_clean = "M5"
         with self._lock:
             radar_copy = list(self.last_radar)
             ai_target = self.ambush_swarm.ai_target_symbol if self.ambush_swarm.busy_symbol else ""
@@ -526,7 +560,7 @@ class BybitQuantumOrchestrator:
             card = self.ambush_swarm.ambushes.get(chosen)
             open_pos = next((p for p in self.last_positions if p.get("symbol") == chosen), None)
 
-        df = self.connector.get_klines_df(chosen, "M5", limit=65)
+        df = self.connector.get_klines_df(chosen, tf_clean, limit=85)
         candles_out: List[Dict[str, Any]] = []
         if df is not None and len(df) >= 15:
             import ta
@@ -535,10 +569,11 @@ class BybitQuantumOrchestrator:
             tp_s = (df["high"] + df["low"] + df["close"]) / 3.0
             vol_s = df["turnover"].clip(lower=1.0)
             vwap_s = (tp_s * vol_s).cumsum() / vol_s.cumsum()
-            tail = df.iloc[-52:].copy()
+            tail = df.iloc[-68:].copy()
             for idx in tail.index:
                 candles_out.append({
                     "t": int(df.loc[idx, "ts_ms"]),
+                    "iso": pd.Timestamp(df.loc[idx, "time"]).strftime("%Y-%m-%d %H:%M"),
                     "o": float(df.loc[idx, "open"]),
                     "h": float(df.loc[idx, "high"]),
                     "l": float(df.loc[idx, "low"]),
@@ -554,6 +589,7 @@ class BybitQuantumOrchestrator:
         return _json_clean({
             "success": True,
             "symbol": chosen,
+            "timeframe": tf_clean,
             "candles": candles_out,
             "orderbook": ob,
             "trade_flow": tf,
@@ -620,6 +656,8 @@ class BybitQuantumOrchestrator:
                     "scan_cycles": self.scan_cycles,
                     "fast_cycles": self.fast_cycles,
                     "last_scan_ms": self.last_scan_ms,
+                    "active_universe_count": len(self.symbols),
+                    "total_exchange_markets": self.total_exchange_markets,
                 },
             })
 

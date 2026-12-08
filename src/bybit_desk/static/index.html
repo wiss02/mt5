@@ -1,252 +1,346 @@
-<!DOCTYPE html>
-<html lang="es">
+<!doctype html>
+<html lang="es" data-bs-theme="dark">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nexus Bybit v5 · Cerebro IA en Vivo &amp; Libro Nivel 2</title>
-  <link rel="stylesheet" href="/bybit_ui.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexus Bybit v5+ Quantum Terminal · Order Book L2 &amp; Math Pro</title>
+  <link rel="stylesheet" href="/assets/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/assets/vendor/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="/bybit_ui.css">
+  <script defer src="/assets/vendor/bootstrap.bundle.min.js"></script>
+  <script defer src="/assets/plotly.js"></script>
+  <script defer src="/bybit_ui.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand-wrap">
-      <span class="logo-pill">BYBIT V5 · 8050</span>
+  <!-- Barra Superior Profesional -->
+  <header class="pro-topbar d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <div class="d-flex align-items-center gap-3">
+      <div class="brand-icon"><i class="bi bi-cpu-fill"></i></div>
       <div>
-        <div class="brand-title">Cerebro Cuántico en Vivo · Emboscadas IA &amp; Libro Nivel 2</div>
-        <div class="brand-sub">
-          <span class="live-dot"></span>
-          <span id="hdrSub">Conectando a Bybit Unified Trading Account...</span>
+        <div class="fw-bold fs-6 lh-1 d-flex align-items-center gap-2">
+          <span>Nexus Bybit v5+ Quantum Terminal</span>
+          <span class="badge bg-warning text-dark">PUERTO 8050</span>
+          <span id="universe-badge" class="badge bg-info text-dark">Rastreando 450+ Mercados &rarr; Top 18 L2</span>
         </div>
+        <small class="text-secondary d-flex align-items-center gap-2 mt-1">
+          <span class="pulse-dot"></span>
+          <span id="hdrSub">Conectando a Bybit V5 Unified Account...</span>
+        </small>
       </div>
     </div>
-    <div class="ctrl-bar">
-      <button id="btnNotif" class="btn-on" onclick="toggleNotifications()" title="Notificaciones flotantes, de escritorio Windows y sonar en tiempo real">🔔 Alertas en Vivo: ON</button>
-      <button id="btnFollow" class="btn-follow-on" onclick="toggleFollowAi()" title="Salta automáticamente a la moneda líder">🎯 Seguir Líder: ON</button>
-      <select id="selMode" onchange="switchMode(this.value)">
-        <option value="DEMO">🟢 DEMO (Trading de Prueba)</option>
-        <option value="REAL">🔴 REAL (Dinero Real)</option>
-      </select>
-      <select id="selMirror" onchange="setMirror(this.value)">
-        <option value="40">Espejo Real: $40 USDT</option>
-        <option value="100" selected>Espejo Real: $100 USDT</option>
+
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <div class="btn-group btn-group-sm">
+        <button id="btn-mode-demo" class="btn btn-success fw-bold" onclick="switchMode('DEMO')"><i class="bi bi-shield-check me-1"></i>DEMO</button>
+        <button id="btn-mode-real" class="btn btn-outline-danger fw-bold" onclick="switchMode('REAL')"><i class="bi bi-lightning-fill me-1"></i>REAL</button>
+      </div>
+
+      <select id="selMirror" class="form-select form-select-sm w-auto" onchange="setMirror(this.value)" title="Capital máximo sobre el que calcula el 2.0%">
+        <option value="40">Espejo: $40 USDT</option>
+        <option value="100" selected>Espejo: $100 USDT</option>
         <option value="0">Saldo Completo</option>
       </select>
-      <select id="selAiProvider" onchange="setAiProvider(this.value)" title="Elige si deseas usar 0% de cuota Claude (100% Gemini 4) o Híbrido">
-        <option value="GEMINI_ONLY" selected>💎 IA: Solo Gemini 4 (0% Claude)</option>
-        <option value="HYBRID_CLAUDE">🔥 IA: Claude + Gemini (Solo A++)</option>
+
+      <select id="selEngineMode" class="form-select form-select-sm w-auto" onchange="changeEngineMode(this.value)" title="Modo de decisión">
+        <option value="PURE_MATH" selected>Motor: Cuántico Puro v5+ (0ms · 0 Tokens)</option>
+        <option value="GEMINI_AI">Motor: Híbrido + Gemini 4 (0% Claude)</option>
+        <option value="CLAUDE_AI">Motor: Híbrido + Claude Opus (Solo A++)</option>
       </select>
-      <button id="btnAi" class="btn-ai" onclick="toggleAi()">🧠 Emboscada IA: ON</button>
-      <button id="btnAuto" class="btn-on" onclick="toggleAuto()">🤖 Auto-Trade 2%: ON</button>
-      <button onclick="forceScan()">🔄 Escanear Ya</button>
+
+      <button id="btnNotif" class="btn btn-sm btn-outline-info" onclick="toggleNotifications()" title="Alertas visuales, escritorio Windows y sonar">
+        <i class="bi bi-bell-fill me-1"></i>Sonar: ON
+      </button>
+
+      <button id="btnFollow" class="btn btn-sm btn-info text-dark fw-bold" onclick="toggleFollowAi()" title="Enfoca automáticamente la moneda más caliente del radar">
+        <i class="bi bi-crosshair me-1"></i>Auto-Foco
+      </button>
+
+      <button id="btnAuto" class="btn btn-sm btn-warning text-dark fw-bold" onclick="toggleAuto()">
+        <i class="bi bi-robot me-1"></i>Piloto 2%: ACTIVO
+      </button>
+
+      <button class="btn btn-sm btn-outline-light" onclick="forceScan()" title="Forzar escaneo inmediato">
+        <i class="bi bi-arrow-repeat"></i>
+      </button>
     </div>
   </header>
 
-  <!-- Barra Neural Viva: Cómo se mueve y piensa el sistema segundo a segundo -->
-  <section class="brain-strip">
-    <div class="pipeline-steps">
-      <div class="p-step active" id="st1">📡 <div><b>1. Barrido Libro L2</b><div style="font-size:10px;" id="st1Sub">10 mercados en paralelo</div></div></div>
-      <div class="p-step" id="st2">📐 <div><b>2. Filtro Anti-Cajón</b><div style="font-size:10px;" id="st2Sub">Hurst + ADX + Rango 6h</div></div></div>
-      <div class="p-step" id="st3">🐋 <div><b>3. Rastreo Ballenas</b><div style="font-size:10px;" id="st3Sub">Muros USDT &amp; Funding</div></div></div>
-      <div class="p-step" id="st4">🐻 <div><b>4. Abogado del Diablo</b><div style="font-size:10px;" id="st4Sub">Gemini 4 Carbon (0% Claude)</div></div></div>
-      <div class="p-step" id="st5">👑 <div><b>5. Trampa Armada</b><div style="font-size:10px;" id="st5Sub">Disparo &lt;50ms (&ge;85%)</div></div></div>
-    </div>
-    <div class="thought-banner">
-      <div><b class="pur" id="livePhaseTag">[RADAR EN MOVIMIENTO]</b> <span id="liveThoughtTxt">Iniciando lectura de ballenas en Libro de Órdenes Nivel 2...</span></div>
-      <div style="font-size:11.5px;color:var(--cyan);white-space:nowrap;" id="liveTimerTxt">Ciclo: 0 ms</div>
-    </div>
-  </section>
-
-  <!-- KPIs -->
-  <section class="kpi-row">
-    <div class="kpi-box">
-      <div class="kpi-lbl">Equidad Billetera Bybit</div>
-      <div class="kpi-val amb" id="kEquity">$100.00</div>
-      <div class="kpi-sub" id="kWalletHint">Disponible: $100.00 USDT</div>
-    </div>
-    <div class="kpi-box">
-      <div class="kpi-lbl">Capital Activo &amp; Riesgo 2%</div>
-      <div class="kpi-val cyn" id="kEffCap">$100.00</div>
-      <div class="kpi-sub" id="kRiskUsd">Máx pérdida c/comisión: $2.00</div>
-    </div>
-    <div class="kpi-box">
-      <div class="kpi-lbl">Resultado Hoy / Global</div>
-      <div class="kpi-val pos" id="kPnlToday">+$0.00</div>
-      <div class="kpi-sub" id="kWinRate">Cerradas: 0 (WR 0%)</div>
-    </div>
-    <div class="kpi-box">
-      <div class="kpi-lbl">Posiciones &amp; Blindaje</div>
-      <div class="kpi-val" id="kOpenCnt">0 / 3</div>
-      <div class="kpi-sub">Apalancamiento &le; 4x · Beta &le; 2</div>
-    </div>
-    <div class="kpi-box">
-      <div class="kpi-lbl">Trampas IA Pre-Armadas</div>
-      <div class="kpi-val pur" id="kArmedCnt">0 Activas</div>
-      <div class="kpi-sub" id="kFocusHint">Foco actual: —</div>
-    </div>
-  </section>
-
-  <!-- Zona Visual Principal: Gráfico M5 con Emboscada + Libro Nivel 2 + 4 Agentes IA -->
-  <section class="visual-grid">
-    <!-- 1. Gráfico M5 con Zonas de Emboscada IA y Muros de Ballenas -->
-    <div class="card">
-      <div class="card-hdr">
-        <span>📈 <span id="chartTitle">Cargando Gráfico M5...</span></span>
-        <span id="chartBadge" class="pill pill-hold">Analizando</span>
+  <main class="container-fluid py-2 px-3">
+    <!-- Explicación en palabras simples (igual al estilo claro de 8040 del Oro) -->
+    <div class="brain-explain mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <div>
+        <span class="badge bg-info text-dark me-2"><i class="bi bi-eye-fill me-1"></i>CEREBRO EN VIVO</span>
+        <span id="liveThoughtTxt" class="fw-semibold text-light">Escaneando los libros de órdenes reales Nivel 2 en Bybit...</span>
       </div>
-      <div class="chart-canvas-wrap">
-        <canvas id="candleCanvas"></canvas>
-      </div>
-      <div class="chart-legend">
-        <span><b style="color:#22d3ee;">━</b> EMA 9</span>
-        <span><b style="color:#f7a600;">━</b> EMA 21</span>
-        <span><b style="color:#c084fc;">┅</b> VWAP</span>
-        <span><b style="color:#10d98b;">▒</b> Zona Emboscada IA</span>
-        <span><b style="color:#38bdf8;">┈</b> Muros Ballenas L2</span>
-        <span><b style="color:#f43f5e;">━</b> SL (-2%) / <b style="color:#10d98b;">━</b> TP (1:2+)</span>
-      </div>
+      <small id="liveTimerTxt" class="text-info fw-semibold">Pulso L2: 0 ms</small>
     </div>
 
-    <!-- 2. Escalera Real del Libro de Órdenes Nivel 2 -->
-    <div class="card">
-      <div class="card-hdr">
-        <span>🐋 Libro Real Nivel 2 (<span id="obSym">—</span>)</span>
-        <span id="obTapeSpeed" style="font-size:11px;color:var(--cyan);">$0/s</span>
-      </div>
-      <div class="tug-bar-wrap">
-        <div class="tug-labels">
-          <span class="pos" id="lblBuyPct">Compras 50%</span>
-          <span class="neg" id="lblSellPct">Ventas 50%</span>
-        </div>
-        <div class="tug-track">
-          <div class="tug-fill-buy" id="barBuyFill" style="width:50%;"></div>
+    <!-- 6 KPIs Superiores -->
+    <section class="row row-cols-2 row-cols-md-3 row-cols-xl-6 g-2 mb-2">
+      <div class="col">
+        <div class="pro-card">
+          <div class="kpi-lbl"><i class="bi bi-wallet2 me-1 text-warning"></i>Billetera Bybit</div>
+          <div id="kEquity" class="kpi-val text-warning">$100.00</div>
+          <div id="kWalletHint" class="kpi-sub">Disponible: $100.00</div>
         </div>
       </div>
-      <div class="ob-ladder" id="obAsks"></div>
-      <div class="ob-mid" id="obMidPx">$0.00</div>
-      <div class="ob-ladder" id="obBids"></div>
-    </div>
+      <div class="col">
+        <div class="pro-card">
+          <div class="kpi-lbl"><i class="bi bi-shield-lock me-1 text-info"></i>Capital &amp; Riesgo 2%</div>
+          <div id="kEffCap" class="kpi-val text-info">$100.00</div>
+          <div id="kRiskUsd" class="kpi-sub">Máx pérdida: $2.00 c/fee</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="pro-card">
+          <div class="kpi-lbl"><i class="bi bi-graph-up-arrow me-1 text-success"></i>Resultado Hoy</div>
+          <div id="kPnlToday" class="kpi-val text-success">+$0.00</div>
+          <div id="kWinRate" class="kpi-sub">Cerradas: 0 (WR 0%)</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="pro-card">
+          <div class="kpi-lbl"><i class="bi bi-calculator me-1 text-info"></i>Kolmogorov / E[R]</div>
+          <div id="kFocProb" class="kpi-val">—</div>
+          <div id="kFocExp" class="kpi-sub">Esperanza neta: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="pro-card">
+          <div class="kpi-lbl"><i class="bi bi-water me-1 text-primary"></i>Ballenas L2 (OFI / VPIN)</div>
+          <div id="kFocWhale" class="kpi-val">—</div>
+          <div id="kFocVpin" class="kpi-sub">VPIN: — · Hawkes: —</div>
+        </div>
+      </div>
+      <div class="col">
+        <div class="pro-card">
+          <div class="kpi-lbl"><i class="bi bi-layers me-1 text-warning"></i>Posiciones Activas</div>
+          <div id="kOpenCnt" class="kpi-val">0 / 3</div>
+          <div class="kpi-sub">Apalancamiento &le; 4x · Beta &le; 2</div>
+        </div>
+      </div>
+    </section>
 
-    <!-- 3. Motor Matemático Cuántico v5+ (Estilo 8040 Oro + Libro L2 en Vivo) -->
-    <div class="card">
-      <div class="card-hdr">
-        <span>🧮 Ecuaciones Cuánticas L2 en Vivo (<span id="agSym">—</span>)</span>
-        <span style="font-size:11px;color:var(--cyan);" id="mathModeBadge">Motor v5+ Directo</span>
+    <!-- Mosaico Visual Heatmap de los 18 Mercados Calientes (de 450+ rastreados) -->
+    <section class="pro-card mb-2 py-2">
+      <div class="d-flex justify-content-between align-items-center mb-1">
+        <small class="text-uppercase fw-bold text-secondary">
+          <i class="bi bi-grid-3x3-gap-fill text-warning me-1"></i>
+          Mapa de Calor en Tiempo Real (Haz clic en cualquier activo para abrir su Gráfico + Libro Nivel 2)
+        </small>
+        <small id="lastUpd" class="text-secondary"></small>
       </div>
-      <div class="math-grid">
-        <div class="math-chip">
-          <div class="m-lbl">Kalman 2D Cinemático</div>
-          <div class="m-val cyn" id="mKalman">0.00 bps</div>
-        </div>
-        <div class="math-chip">
-          <div class="m-lbl">Hurst H(t) &amp; O-U &theta;</div>
-          <div class="m-val amb" id="mHurst">H=0.50 · &theta;=0.05</div>
-        </div>
-        <div class="math-chip">
-          <div class="m-lbl">Stoikov OFI (Colas L2)</div>
-          <div class="m-val" id="mOfi">0.0%</div>
-        </div>
-        <div class="math-chip">
-          <div class="m-lbl">VPIN Toxicidad &amp; Hawkes</div>
-          <div class="m-val pur" id="mVpin">0.00 · 1.0x</div>
-        </div>
-        <div class="math-chip">
-          <div class="m-lbl">Kolmogorov P(TP&lt;SL)</div>
-          <div class="m-val pos" id="mKolm">0.0% (+0.00R)</div>
-        </div>
-        <div class="math-chip">
-          <div class="m-lbl">Kelly Fraccional &amp; Kyle &lambda;</div>
-          <div class="m-val cyn" id="mKelly">0.00% · &lambda;=0</div>
-        </div>
-      </div>
-      <div class="agents-stack">
-        <div class="agent-box" id="agWhaleBox">
-          <div class="agent-top"><span>🐋 Muros Reales &amp; Cinta L2</span><span class="cyn" id="agWhaleTag">—</span></div>
-          <div style="color:var(--muted);" id="agWhaleTxt">Esperando lectura de profundidad L2...</div>
-        </div>
-        <div class="agent-box" id="agCmdBox">
-          <div class="agent-top"><span>⚡ Veredicto Matemático / IA</span><span id="agCmdTag" class="pill pill-hold">—</span></div>
-          <div style="color:#eef4ff;" id="agCmdTxt">Evaluando esperanza matemática neta de comisiones...</div>
-          <div class="conf-track"><div class="conf-fill" id="agConfFill" style="width:0%;background:var(--cyan);"></div></div>
-        </div>
-        <div class="agent-box" id="agBearBox" style="display:none;">
-          <div class="agent-top"><span>🐻 Abogado del Diablo IA</span><span id="agBearTag" class="pill pill-hold">—</span></div>
-          <div style="color:#dbe6ff;" id="agBearTxt"></div>
-        </div>
-        <div id="agStructBox" style="display:none;"><span id="agStructTag"></span><span id="agStructTxt"></span></div>
-      </div>
-    </div>
-  </section>
+      <div id="heatmapStrip" class="heatmap-strip"></div>
+    </section>
 
-  <!-- Parte Inferior: Matriz de 10 Monedas + Flujo Vivo de Pensamientos y Posiciones -->
-  <section class="bottom-grid">
-    <div>
-      <div class="card" style="margin-bottom:11px;">
-        <div class="card-hdr">
-          <span>📡 Escáner Multi-Mercado en Tiempo Real (Haz clic en cualquier moneda para ver su cerebro y gráfico)</span>
-          <span id="lastUpd" style="font-size:11px;color:var(--muted);"></span>
-        </div>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead>
-              <tr>
-                <th>Moneda</th>
-                <th>Precio</th>
-                <th>Estado IA / Régimen</th>
-                <th>Fuerza Ballenas L2</th>
-                <th>Señal &amp; Score</th>
-                <th>Prob / Esperanza</th>
-                <th>Lote &le; 2%</th>
-                <th>Manual</th>
-              </tr>
-            </thead>
-            <tbody id="tbRadar"></tbody>
-          </table>
+    <!-- Terminal Central de 3 Columnas: Gráfico Plotly (Izquierda) + Libro L2 & Cinta (Centro) + Ecuaciones & Ticket 2% (Derecha) -->
+    <section class="row g-2 mb-2">
+      <!-- Columna 1: Gráfico Interactivo Plotly con Volumen + Temporalidades -->
+      <div class="col-12 col-xl-6">
+        <div class="pro-card h-100 d-flex flex-column">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+            <div class="d-flex align-items-center gap-2">
+              <span class="fs-6 fw-bold text-white" id="chartTitle">XAUTUSDT</span>
+              <span id="chartRegimeBadge" class="badge bg-secondary">Analizando</span>
+              <small id="chartPriceSub" class="text-info fw-bold"></small>
+            </div>
+            <div class="btn-group btn-group-sm" id="tfGroup">
+              <button class="btn btn-outline-secondary" onclick="setTimeframe('M1')">M1</button>
+              <button class="btn btn-info text-dark fw-bold" onclick="setTimeframe('M5')">M5</button>
+              <button class="btn btn-outline-secondary" onclick="setTimeframe('M15')">M15</button>
+              <button class="btn btn-outline-secondary" onclick="setTimeframe('H1')">H1</button>
+            </div>
+          </div>
+
+          <!-- Razón sencilla de la moneda seleccionada -->
+          <div id="coinPlainExplain" class="small px-2 py-1 mb-2 rounded" style="background:rgba(255,255,255,0.04);color:#cbd5e1;">
+            Cargando estructura y muros del Libro de Órdenes Nivel 2...
+          </div>
+
+          <div id="plotlyChart" style="width:100%;height:425px;flex-grow:1;"></div>
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-hdr">⚡ Posiciones Abiertas en Bybit (Break-Even +1.35R &amp; Candado Real 1:2)</div>
-        <table>
-          <thead>
-            <tr><th>Moneda</th><th>Dir</th><th>Cant.</th><th>Entrada</th><th>Marca</th><th>SL / TP</th><th>PnL</th><th>Acción</th></tr>
-          </thead>
-          <tbody id="tbOpen"></tbody>
-        </table>
-      </div>
-    </div>
+      <!-- Columna 2: Libro de Órdenes Nivel 2 + Cinta Real de Agresores -->
+      <div class="col-12 col-md-6 col-xl-3">
+        <div class="pro-card h-100">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <span class="fw-bold"><i class="bi bi-bar-chart-steps text-warning me-1"></i>Libro Real Nivel 2 (<span id="obSym">—</span>)</span>
+            <span id="obTapeSpeed" class="badge bg-dark border border-info text-info">$0/s</span>
+          </div>
 
-    <div>
-      <div class="card" style="margin-bottom:11px;">
-        <div class="card-hdr">
-          <span>🔔 Radar de Notificaciones L2 &amp; Señales Matemáticas en Tiempo Real</span>
-          <span style="font-size:11px;color:var(--cyan);">Clic para abrir moneda</span>
+          <!-- Barra de Fuerza Compradores vs Vendedores -->
+          <div class="mb-2">
+            <div class="d-flex justify-content-between" style="font-size:0.72rem;font-weight:700;">
+              <span class="text-success" id="lblBuyPct">Bids 50%</span>
+              <span class="text-danger" id="lblSellPct">Asks 50%</span>
+            </div>
+            <div class="progress" style="height:6px;background:rgba(244,63,94,0.35);">
+              <div id="barBuyFill" class="progress-bar bg-success" style="width:50%;"></div>
+            </div>
+          </div>
+
+          <div class="d-flex justify-content-between text-secondary px-1 mb-1" style="font-size:0.68rem;">
+            <span>PRECIO (USDT)</span><span>LIQUIDEZ NIVEL</span>
+          </div>
+          <div id="obAsks"></div>
+          <div class="ob-mid-banner">
+            <span id="obMidPx" class="fw-bold fs-6 text-white">$0.00</span>
+            <small id="obSpread" class="text-secondary">Spread 0 bps</small>
+          </div>
+          <div id="obBids"></div>
+
+          <hr class="border-secondary my-2">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <small class="fw-bold text-uppercase text-secondary"><i class="bi bi-lightning-charge text-info me-1"></i>Cinta en Vivo (Trades Reales)</small>
+            <small id="aggDeltaBadge" class="text-secondary">Delta 0%</small>
+          </div>
+          <div id="liveTapeBox" class="tape-box"></div>
         </div>
-        <div class="stream-list" id="boxNotifs"></div>
       </div>
 
-      <div class="card" style="margin-bottom:11px;">
-        <div class="card-hdr">
-          <span>🎯 Emboscadas Opcionales IA</span>
-          <span style="font-size:11px;color:var(--muted);">Modo Híbrido</span>
+      <!-- Columna 3: Las 8 Ecuaciones Cuánticas + Ticket Pre-Calculado <= 2.0% -->
+      <div class="col-12 col-md-6 col-xl-3">
+        <div class="pro-card h-100 d-flex flex-column justify-content-between">
+          <div>
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <span class="fw-bold"><i class="bi bi-sliders2-vertical text-info me-1"></i>Motor Cuántico v5+ (<span id="agSym">—</span>)</span>
+              <span id="scorePill" class="badge bg-secondary">Score 0/100</span>
+            </div>
+
+            <div class="row g-2 mb-2">
+              <div class="col-6">
+                <div class="q-metric">
+                  <div class="q-lbl">Kalman 2D Vel</div>
+                  <div id="mKalman" class="q-val text-info">0.0 bps</div>
+                </div>
+              </div>
+              <div class="col-6">
+                <div class="q-metric">
+                  <div class="q-lbl">Hurst &amp; O-U &theta;</div>
+                  <div id="mHurst" class="q-val text-warning">H=0.50</div>
+                </div>
+              </div>
+              <div class="col-6">
+                <div class="q-metric">
+                  <div class="q-lbl">Stoikov OFI L2</div>
+                  <div id="mOfi" class="q-val">0.0%</div>
+                </div>
+              </div>
+              <div class="col-6">
+                <div class="q-metric">
+                  <div class="q-lbl">VPIN &amp; Hawkes</div>
+                  <div id="mVpin" class="q-val" style="color:#d8b4fe;">0.00 · 1.0x</div>
+                </div>
+              </div>
+              <div class="col-6">
+                <div class="q-metric">
+                  <div class="q-lbl">Kolmogorov Win%</div>
+                  <div id="mKolm" class="q-val text-success">0.0%</div>
+                </div>
+              </div>
+              <div class="col-6">
+                <div class="q-metric">
+                  <div class="q-lbl">Kelly &amp; Kyle &lambda;</div>
+                  <div id="mKelly" class="q-val text-info">0.00%</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="q-metric mb-2">
+              <div class="q-lbl"><i class="bi bi-bricks me-1 text-warning"></i>Muros Ballenas Detectados</div>
+              <div id="whaleWallsTxt" class="small text-light mt-1">Escaneando profundidad...</div>
+            </div>
+          </div>
+
+          <!-- Ticket Pre-Calculado al <= 2.0% -->
+          <div class="ticket-box mt-1">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <span class="fw-bold small text-info"><i class="bi bi-shield-fill-check me-1"></i>Plan Determinista &le; 2.0%</span>
+              <span id="tktLev" class="badge bg-dark border border-secondary">&le; 4x</span>
+            </div>
+            <div class="small text-secondary mb-2" id="tktSummary">Selecciona un activo para ver su lotaje exacto con comisiones incluidas.</div>
+            <div class="d-flex gap-2">
+              <button class="btn btn-success btn-sm flex-fill fw-bold" onclick="manualExecSelected('LONG')">
+                <i class="bi bi-graph-up-arrow me-1"></i>LONG &le; 2%
+              </button>
+              <button class="btn btn-danger btn-sm flex-fill fw-bold" onclick="manualExecSelected('SHORT')">
+                <i class="bi bi-graph-down-arrow me-1"></i>SHORT &le; 2%
+              </button>
+            </div>
+          </div>
         </div>
-        <div id="boxAmbushes"></div>
       </div>
+    </section>
 
-      <div class="card" style="margin-bottom:11px;">
-        <div class="card-hdr">💭 Flujo de Pensamiento en Tiempo Real (Paso a Paso)</div>
-        <div class="stream-list" id="boxThoughts"></div>
+    <!-- Panel Inferior con Pestañas Limpias (Cero Saturación Visual) -->
+    <section class="pro-card">
+      <ul class="nav nav-tabs mb-2" role="tablist">
+        <li class="nav-item">
+          <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-pos" type="button">
+            <i class="bi bi-lightning-charge-fill me-1"></i>Posiciones Abiertas &amp; Candado 1:2 <span id="badgeOpenTab" class="badge bg-warning text-dark ms-1">0</span>
+          </button>
+        </li>
+        <li class="nav-item">
+          <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-radar" type="button">
+            <i class="bi bi-radar me-1"></i>Tabla Completa Radar (Top 18 de 450+)
+          </button>
+        </li>
+        <li class="nav-item">
+          <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-alerts" type="button">
+            <i class="bi bi-bell-fill me-1"></i>Notificaciones L2 en Tiempo Real <span id="badgeNotifTab" class="badge bg-info text-dark ms-1">0</span>
+          </button>
+        </li>
+        <li class="nav-item">
+          <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-closed" type="button">
+            <i class="bi bi-clock-history me-1"></i>Historial Cerrado (PnL Neto)
+          </button>
+        </li>
+      </ul>
+
+      <div class="tab-content">
+        <!-- Tab 1: Posiciones -->
+        <div class="tab-pane fade show active" id="tab-pos">
+          <div class="table-responsive">
+            <table class="table table-dark table-hover table-sm align-middle mb-0">
+              <thead>
+                <tr class="text-secondary"><th>Activo</th><th>Dirección</th><th>Cantidad</th><th>Entrada</th><th>Precio Marca</th><th>Stop Loss / Take Profit</th><th>PnL Flotante</th><th>Acción</th></tr>
+              </thead>
+              <tbody id="tbOpen"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 2: Tabla Completa 18 Mercados -->
+        <div class="tab-pane fade" id="tab-radar">
+          <div class="table-responsive">
+            <table class="table table-dark table-hover table-sm align-middle mb-0">
+              <thead>
+                <tr class="text-secondary"><th>Moneda</th><th>Precio</th><th>24h / Vol</th><th>Régimen / Hurst</th><th>Stoikov OFI / Ballenas</th><th>VPIN / Hawkes</th><th>Señal &amp; Score</th><th>Kolmogorov / E[R]</th><th>Lote &le; 2%</th><th>Orden</th></tr>
+              </thead>
+              <tbody id="tbRadar"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 3: Alertas en Tiempo Real -->
+        <div class="tab-pane fade" id="tab-alerts">
+          <div id="boxNotifs" style="max-height:260px;overflow-y:auto;"></div>
+        </div>
+
+        <!-- Tab 4: Historial Cerrado -->
+        <div class="tab-pane fade" id="tab-closed">
+          <div class="table-responsive">
+            <table class="table table-dark table-sm align-middle mb-0">
+              <thead><tr class="text-secondary"><th>Moneda</th><th>Dirección</th><th>Cantidad</th><th>Entrada &rarr; Salida</th><th>PnL Neto Real</th></tr></thead>
+              <tbody id="tbClosed"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
+    </section>
+  </main>
 
-      <div class="card">
-        <div class="card-hdr">🏁 Historial Cerrado en Bybit (Neto de Comisiones)</div>
-        <table>
-          <thead><tr><th>Moneda</th><th>Dir</th><th>Entrada → Salida</th><th>PnL Neto</th></tr></thead>
-          <tbody id="tbClosed"></tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <div class="toast-container" id="toastBox"></div>
-  <script src="/bybit_ui.js"></script>
+  <div class="toast-stack" id="toastBox"></div>
 </body>
 </html>
