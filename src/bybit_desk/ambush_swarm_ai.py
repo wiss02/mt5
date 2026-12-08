@@ -49,6 +49,7 @@ class AmbushSwarmAI:
         self._bridge = bridge
 
         self.enabled: bool = True
+        self.ai_provider_mode: str = "GEMINI_ONLY"  # 'GEMINI_ONLY' (0% Claude) | 'HYBRID_CLAUDE'
         self.allow_elite_quant_fallback: bool = True
         self.busy_symbol: Optional[str] = None
         self.ai_phase: str = "IDLE"
@@ -80,6 +81,7 @@ class AmbushSwarmAI:
             elapsed = round(max(0.0, time.time() - self.ai_started_epoch), 1) if self.ai_started_epoch > 0 and self.busy_symbol else 0.0
             return {
                 "enabled": self.enabled,
+                "provider_mode": self.ai_provider_mode,
                 "busy": bool(self.busy_symbol),
                 "busy_symbol": self.busy_symbol,
                 "phase": self.ai_phase if self.busy_symbol else "RADAR_HUNTING",
@@ -153,7 +155,7 @@ class AmbushSwarmAI:
         act = str(dossier.get("candidate_action") or "HOLD")
         if act not in ("LONG", "SHORT"):
             return False
-        if int(dossier.get("quant_score") or 0) < 70:
+        if int(dossier.get("quant_score") or 0) < 75:
             return False
 
         sym = str(dossier.get("symbol") or "").upper()
@@ -280,14 +282,20 @@ class AmbushSwarmAI:
             f'  "severity": "LOW" | "MEDIUM" | "HIGH",\n'
             f'  "critique": "máx 2 frases directas en español con niveles y lectura de ballenas L2"'
         )
+        use_claude = (
+            self.ai_provider_mode == "HYBRID_CLAUDE"
+            and int(dossier.get("quant_score") or 0) >= 82
+        )
+        bear_role = "bear_critic" if use_claude else "supreme_director"
+        provider_tag = "Claude" if use_claude else "Gemini 4 Carbon (0% Claude)"
         self.push_thought(
-            "Crypto BearCritic",
+            f"Crypto BearCritic ({provider_tag})",
             "🐻",
             sym,
-            f"Auditando trampas de liquidez, muros contrarios L2 y riesgo de serrucho en {sym} ({act})...",
+            f"Auditando trampas de liquidez, muros contrarios L2 y riesgo de serrucho en {sym} ({act}) usando {provider_tag}...",
         )
         bear_res = self.bridge.invoke_with_fallback(
-            role_key="bear_critic",
+            role_key=bear_role,
             prompt=bear_prompt,
             busy_label=f"Bybit {sym} (BearCritic)",
             timeout_sec=45,

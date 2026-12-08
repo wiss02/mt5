@@ -29,6 +29,10 @@
         <option value="100" selected>Espejo Real: $100 USDT</option>
         <option value="0">Saldo Completo</option>
       </select>
+      <select id="selAiProvider" onchange="setAiProvider(this.value)" title="Elige si deseas usar 0% de cuota Claude (100% Gemini 4) o Híbrido">
+        <option value="GEMINI_ONLY" selected>💎 IA: Solo Gemini 4 (0% Claude)</option>
+        <option value="HYBRID_CLAUDE">🔥 IA: Claude + Gemini (Solo A++)</option>
+      </select>
       <button id="btnAi" class="btn-ai" onclick="toggleAi()">🧠 Emboscada IA: ON</button>
       <button id="btnAuto" class="btn-on" onclick="toggleAuto()">🤖 Auto-Trade 2%: ON</button>
       <button onclick="forceScan()">🔄 Escanear Ya</button>
@@ -41,7 +45,7 @@
       <div class="p-step active" id="st1">📡 <div><b>1. Barrido Libro L2</b><div style="font-size:10px;" id="st1Sub">10 mercados en paralelo</div></div></div>
       <div class="p-step" id="st2">📐 <div><b>2. Filtro Anti-Cajón</b><div style="font-size:10px;" id="st2Sub">Hurst + ADX + Rango 6h</div></div></div>
       <div class="p-step" id="st3">🐋 <div><b>3. Rastreo Ballenas</b><div style="font-size:10px;" id="st3Sub">Muros USDT &amp; Funding</div></div></div>
-      <div class="p-step" id="st4">🐻 <div><b>4. Opus BearCritic</b><div style="font-size:10px;" id="st4Sub">Abogado del Diablo</div></div></div>
+      <div class="p-step" id="st4">🐻 <div><b>4. Abogado del Diablo</b><div style="font-size:10px;" id="st4Sub">Gemini 4 Carbon (0% Claude)</div></div></div>
       <div class="p-step" id="st5">👑 <div><b>5. Trampa Armada</b><div style="font-size:10px;" id="st5Sub">Disparo &lt;50ms (&ge;85%)</div></div></div>
     </div>
     <div class="thought-banner">
@@ -136,7 +140,7 @@
           <div style="color:var(--muted);" id="agStructTxt">Midiendo exponente fractal de Hurst y rango 6h...</div>
         </div>
         <div class="agent-box" id="agBearBox">
-          <div class="agent-top"><span>🐻 3. Abogado del Diablo (Opus)</span><span id="agBearTag" class="pill pill-hold">Vigilando</span></div>
+          <div class="agent-top"><span>🐻 3. Abogado del Diablo (Veto Real)</span><span id="agBearTag" class="pill pill-hold">Vigilando</span></div>
           <div style="color:#dbe6ff;" id="agBearTxt">Listo para bloquear cualquier trampa o muro contrario antes del 1:2.</div>
         </div>
         <div class="agent-box" id="agCmdBox">

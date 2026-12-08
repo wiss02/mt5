@@ -251,13 +251,12 @@ class QuantumOrderBookEngine:
         funding_bps = _safe_float(ticker.get("funding_rate_bps"), 0.0)
         spread_bps = _safe_float(ob.get("spread_bps", ticker.get("spread_bps")), 1.0)
 
-        # Detector Anti-Acumulación (Cajón Muerto)
+        # Detector Anti-Acumulación (Cajón Muerto: ADX débil + baja eficiencia direccional de Kaufman)
         is_accumulation_chop = bool(
-            adx_m5 < 18.5
-            and eff_er < 0.23
-            and 0.43 <= hurst <= 0.54
+            adx_m5 < 19.0
+            and eff_er < 0.22
             and not (swept_low_reclaimed or swept_high_rejected)
-            and abs(obi_25) < 28.0
+            and abs(obi_25) < 35.0
         )
 
         # 4) Determinar Dirección Candidata y Régimen Cuántico

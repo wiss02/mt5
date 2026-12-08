@@ -125,6 +125,7 @@ class BybitQuantumOrchestrator:
         risk_pct: Optional[float] = None,
         mirror_capital_usdt: Optional[float] = -1.0,
         ai_ambush_enabled: Optional[bool] = None,
+        ai_provider_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             if auto_trade is not None:
@@ -137,12 +138,15 @@ class BybitQuantumOrchestrator:
                 self.mirror_capital_usdt = val if val > 0 else None
             if ai_ambush_enabled is not None:
                 self.ambush_swarm.enabled = bool(ai_ambush_enabled)
+            if ai_provider_mode in ("GEMINI_ONLY", "HYBRID_CLAUDE"):
+                self.ambush_swarm.ai_provider_mode = ai_provider_mode
             self._persist_state_locked()
             return {
                 "auto_trade": self.auto_trade,
                 "risk_pct": self.risk_pct,
                 "mirror_capital_usdt": self.mirror_capital_usdt,
                 "ai_ambush_enabled": self.ambush_swarm.enabled,
+                "ai_provider_mode": self.ambush_swarm.ai_provider_mode,
             }
 
     def _get_cached_klines(self, symbol: str, tf: str, ttl_sec: float = 35.0) -> Optional[pd.DataFrame]:
@@ -530,6 +534,7 @@ class BybitQuantumOrchestrator:
                 "effective_capital_usdt": round(eff_cap, 2),
                 "max_risk_per_trade_usdt": round(eff_cap * (self.risk_pct / 100.0), 2),
                 "ai_ambush_enabled": self.ambush_swarm.enabled,
+                "ai_provider_mode": self.ambush_swarm.ai_provider_mode,
                 "ai_busy_symbol": self.ambush_swarm.busy_symbol,
                 "ai_telemetry": self.ambush_swarm.get_live_brain_telemetry(),
                 "wallet": self.last_wallet,

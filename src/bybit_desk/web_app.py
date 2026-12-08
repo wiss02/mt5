@@ -124,6 +124,7 @@ class BybitDeskHandler(BaseHTTPRequestHandler):
                 risk_pct=body.get("risk_pct"),
                 mirror_capital_usdt=body["mirror_capital_usdt"] if "mirror_capital_usdt" in body else -1.0,
                 ai_ambush_enabled=body["ai_ambush_enabled"] if "ai_ambush_enabled" in body else None,
+                ai_provider_mode=body.get("ai_provider_mode"),
             )
             self._send_json({"success": True, **res})
             return

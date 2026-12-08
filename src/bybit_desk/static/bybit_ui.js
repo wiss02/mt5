@@ -406,6 +406,9 @@ async function refreshState() {
     LAST_STATE = st;
 
     document.getElementById('selMode').value = st.mode || 'DEMO';
+    if (document.getElementById('selAiProvider') && st.ai_provider_mode) {
+      document.getElementById('selAiProvider').value = st.ai_provider_mode;
+    }
     const mir = st.mirror_capital_usdt ? String(Math.round(st.mirror_capital_usdt)) : '0';
     if (['40','100','0'].includes(mir)) document.getElementById('selMirror').value = mir;
 
@@ -485,6 +488,7 @@ async function refreshState() {
 async function toggleAuto() { await apiPost('/api/bybit/controls', {auto_trade: !LAST_STATE.auto_trade}); refreshState(); }
 async function toggleAi() { await apiPost('/api/bybit/controls', {ai_ambush_enabled: !LAST_STATE.ai_ambush_enabled}); refreshState(); }
 async function setMirror(val) { await apiPost('/api/bybit/controls', {mirror_capital_usdt: Number(val)}); refreshState(); }
+async function setAiProvider(val) { await apiPost('/api/bybit/controls', {ai_provider_mode: val}); refreshState(); }
 async function switchMode(mode) {
   const res = await apiPost('/api/bybit/mode', {mode});
   if (!res.success) alert(res.error || 'Error cambiando modo');
