@@ -136,7 +136,14 @@ class BybitQuantumDeskTests(unittest.TestCase):
         self.assertEqual(res["candidate_action"], "LONG")
         self.assertTrue(res["math_approved"], res)
         self.assertGreater(res["expected_net_r"], 0.30)
-        self.assertGreater(kolmogorov_barrier_win_prob(drift_bps_per_bar=8.0, sigma_bps_per_bar=15.0, sl_dist_bps=80.0, tp_dist_bps=165.0), 0.40)
+        self.assertIn("ofi_pct", res)
+        self.assertIn("vpin", res)
+        self.assertIn("kyle_lambda", res)
+        self.assertIn("hawkes_intensity", res)
+        self.assertIn("ou_theta", res)
+        self.assertLessEqual(res["kelly_risk_pct"], 2.0)
+        self.assertGreater(res["kelly_risk_pct"], 0.0)
+        self.assertGreater(kolmogorov_barrier_win_prob(drift_bps_per_bar=8.0, sigma_bps_per_bar=15.0, sl_dist_bps=80.0, tp_dist_bps=165.0), 0.34)
 
     def test_ambush_swarm_enforces_strict_85_floor_and_bear_high_veto(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -141,8 +141,42 @@ def kolmogorov_barrier_win_prob(
     return round(max(0.08, min(0.84, prob)), 4)
 
 
+def compute_ou_reversion_speed(closes: np.ndarray) -> float:
+    """Estima la velocidad de reversión a la media theta de Ornstein-Uhlenbeck dX = theta*(mu - X)dt + sigma dW."""
+    if len(closes) < 20:
+        return 0.05
+    log_p = np.log(np.maximum(closes[-40:], 1e-9))
+    x_prev = log_p[:-1] - np.mean(log_p)
+    dx = np.diff(log_p)
+    denom = float(np.dot(x_prev, x_prev))
+    if denom <= 1e-12:
+        return 0.05
+    beta = -float(np.dot(x_prev, dx)) / denom
+    return round(max(0.005, min(0.85, beta)), 4)
+
+
+def fractional_kelly_bybit_pct(win_prob: float, net_reward_r: float, max_risk_pct: float = 2.0) -> Tuple[float, float]:
+    """
+    Criterio de Kelly Fraccional (0.35x Kelly institucional) acotado estrictamente a <= 2.0%:
+    f* = (p * b - q) / b.
+    Retorna (allocated_risk_pct, pure_kelly_pct).
+    """
+    b = max(0.5, float(net_reward_r))
+    p = max(0.01, min(0.95, float(win_prob)))
+    q = 1.0 - p
+    pure = max(0.0, (p * b - q) / b) * 100.0
+    if pure <= 0.0:
+        return 0.0, 0.0
+    alloc = min(float(max_risk_pct), 2.0, max(0.65, round(pure * 0.35, 2)))
+    return alloc, round(pure, 2)
+
+
 class QuantumOrderBookEngine:
-    """Analizador cuantitativo en milisegundos para Futuros Perpetuos USDT de Bybit."""
+    """Analizador cuantitativo avanzado en milisegundos para Futuros Perpetuos USDT de Bybit."""
+
+    def __init__(self) -> None:
+        # Memoria con estado entre snapshots para calcular OFI (Cont-Kukanov-Stoikov), Hawkes y retiros de muros
+        self._prev_ob_state: Dict[str, Dict[str, Any]] = {}
 
     def analyze_market(
         self,
@@ -237,11 +271,12 @@ class QuantumOrderBookEngine:
         swept_low_reclaimed = bool(float(lows_m5[-2]) <= recent_swing_low * 1.0004 and live_px > recent_swing_low)
         swept_high_rejected = bool(float(highs_m5[-2]) >= recent_swing_high * 0.9996 and live_px < recent_swing_high)
 
-        # 2) Matemática Cuántica: Hurst + Eficiencia + Kalman 2D
+        # 2) Matemática Cuántica: Hurst + Eficiencia + Ornstein-Uhlenbeck + Kalman 2D
         hurst, eff_er = compute_hurst_and_efficiency(closes_m5)
+        ou_theta = compute_ou_reversion_speed(closes_m5)
         kalman = run_kalman_2d_bps(closes_m5)
 
-        # 3) Telemetría Libro de Órdenes L2 + Aggressor Flow + Funding
+        # 3) Telemetría Avanzada Libro de Órdenes L2: Stoikov OFI + VPIN + Kyle's Lambda + Hawkes Burst
         ob = orderbook or {}
         tf = trade_flow or {}
         obi_5 = _safe_float(ob.get("obi_5_pct"), 0.0)
@@ -250,6 +285,65 @@ class QuantumOrderBookEngine:
         agg_delta_pct = _safe_float(tf.get("aggressor_delta_pct"), 0.0)
         funding_bps = _safe_float(ticker.get("funding_rate_bps"), 0.0)
         spread_bps = _safe_float(ob.get("spread_bps", ticker.get("spread_bps")), 1.0)
+
+        top_bids = ob.get("top_bids") or []
+        top_asks = ob.get("top_asks") or []
+        b0_px = _safe_float(ob.get("best_bid"), live_px)
+        a0_px = _safe_float(ob.get("best_ask"), live_px)
+        b0_usd = _safe_float(top_bids[0].get("usdt"), 0.0) if top_bids else _safe_float(ob.get("bid_depth_25_usd"), 0.0) * 0.1
+        a0_usd = _safe_float(top_asks[0].get("usdt"), 0.0) if top_asks else _safe_float(ob.get("ask_depth_25_usd"), 0.0) * 0.1
+        b25_usd = max(1.0, _safe_float(ob.get("bid_depth_25_usd"), 1.0))
+        a25_usd = max(1.0, _safe_float(ob.get("ask_depth_25_usd"), 1.0))
+        usdt_per_sec = _safe_float(tf.get("usdt_per_sec"), 0.0)
+
+        prev = self._prev_ob_state.get(sym)
+        ofi_pct = obi_5 * 0.5
+        hawkes_intensity = 1.0
+        wall_event = ""
+        if prev:
+            # Ecuación de Cont-Kukanov-Stoikov (OFI sobre colas Bid/Ask + delta de profundidad L2)
+            eb = (b0_usd if b0_px >= prev["b0_px"] else 0.0) - (prev["b0_usd"] if b0_px <= prev["b0_px"] else 0.0)
+            ea = (a0_usd if a0_px <= prev["a0_px"] else 0.0) - (prev["a0_usd"] if a0_px >= prev["a0_px"] else 0.0)
+            ofi_raw = (eb - ea) + 0.35 * ((b25_usd - prev["b25_usd"]) - (a25_usd - prev["a25_usd"]))
+            norm_scale = max(100.0, 0.25 * (b25_usd + a25_usd))
+            ofi_pct = max(-100.0, min(100.0, (ofi_raw / norm_scale) * 100.0))
+
+            base_rate = max(50.0, prev["ema_usdt_s"])
+            hawkes_intensity = round(max(0.2, min(9.9, usdt_per_sec / base_rate)), 2)
+
+            cur_bw = _safe_float((ob.get("whale_bid_wall") or {}).get("usdt"), 0.0)
+            cur_aw = _safe_float((ob.get("whale_ask_wall") or {}).get("usdt"), 0.0)
+            if cur_bw >= prev["bw_usd"] * 1.85 and cur_bw >= 80_000.0 and cur_bw >= b25_usd * 0.38:
+                wall_event = f"MURO_COMPRA_PLANTADO:${cur_bw:,.0f}@{(ob.get('whale_bid_wall') or {}).get('price')}"
+            elif cur_aw >= prev["aw_usd"] * 1.85 and cur_aw >= 80_000.0 and cur_aw >= a25_usd * 0.38:
+                wall_event = f"MURO_VENTA_PLANTADO:${cur_aw:,.0f}@{(ob.get('whale_ask_wall') or {}).get('price')}"
+            elif prev["aw_usd"] >= 120_000.0 and cur_aw <= prev["aw_usd"] * 0.42 and ofi_pct > 18.0:
+                wall_event = f"ABSORCION_ASK_BALLENA:retirado muro vendedor previo (${prev['aw_usd']:,.0f})"
+            elif prev["bw_usd"] >= 120_000.0 and cur_bw <= prev["bw_usd"] * 0.42 and ofi_pct < -18.0:
+                wall_event = f"ABSORCION_BID_BALLENA:retirado muro comprador previo (${prev['bw_usd']:,.0f})"
+
+        ema_rate = (0.82 * prev["ema_usdt_s"] + 0.18 * max(50.0, usdt_per_sec)) if prev else max(150.0, usdt_per_sec)
+        self._prev_ob_state[sym] = {
+            "b0_px": b0_px,
+            "a0_px": a0_px,
+            "b0_usd": b0_usd,
+            "a0_usd": a0_usd,
+            "b25_usd": b25_usd,
+            "a25_usd": a25_usd,
+            "bw_usd": _safe_float((ob.get("whale_bid_wall") or {}).get("usdt"), 0.0),
+            "aw_usd": _safe_float((ob.get("whale_ask_wall") or {}).get("usdt"), 0.0),
+            "ema_usdt_s": ema_rate,
+        }
+
+        # VPIN (Probabilidad de Trading Informado sincronizado por volumen, 0..1)
+        buy_agg = _safe_float(tf.get("buy_aggressor_usd"), 0.0)
+        sell_agg = _safe_float(tf.get("sell_aggressor_usd"), 0.0)
+        tape_imb = abs(buy_agg - sell_agg) / max(1.0, buy_agg + sell_agg) if (buy_agg + sell_agg) > 0 else abs(agg_delta_pct) / 100.0
+        vpin = round(max(0.05, min(0.98, 0.62 * tape_imb + 0.38 * (abs(obi_25) / 100.0))), 3)
+
+        # Kyle's Lambda normalizado (impacto de precio / delgadez del libro opuesto, 0..100)
+        book_liq = b25_usd + a25_usd
+        kyle_lambda = round(min(99.0, (kalman["sigma_bps"] / max(1.0, math.log10(max(1000.0, book_liq)))) * 3.2), 2)
 
         # Detector Anti-Acumulación (Cajón Muerto: ADX débil + baja eficiencia direccional de Kaufman)
         is_accumulation_chop = bool(
@@ -284,12 +378,19 @@ class QuantumOrderBookEngine:
         elif kalman["vel_bps"] < -1.5:
             short_points += min(18.0, abs(kalman["vel_bps"]) * 1.5)
 
-        # Presión real de Ballenas en Libro L2 + Cinta
-        whale_pressure = 0.55 * obi_25 + 0.25 * obi_5 + 0.20 * agg_delta_pct
+        # Presión real de Ballenas en Libro L2 + Stoikov OFI + Cinta
+        whale_pressure = 0.42 * obi_25 + 0.22 * obi_5 + 0.20 * ofi_pct + 0.16 * agg_delta_pct
         if whale_pressure >= 10.0:
-            long_points += min(22.0, whale_pressure * 0.55)
+            long_points += min(24.0, whale_pressure * 0.58)
         elif whale_pressure <= -10.0:
-            short_points += min(22.0, abs(whale_pressure) * 0.55)
+            short_points += min(24.0, abs(whale_pressure) * 0.58)
+
+        # Impulso extra por Flujo Informado (VPIN alto + Ráfaga de Hawkes)
+        if vpin >= 0.58 and hawkes_intensity >= 1.7:
+            if agg_delta_pct > 15.0 and ofi_pct > 8.0:
+                long_points += 10.0
+            elif agg_delta_pct < -15.0 and ofi_pct < -8.0:
+                short_points += 10.0
 
         if swept_low_reclaimed:
             long_points += 16.0
@@ -453,6 +554,40 @@ class QuantumOrderBookEngine:
             quant_score = min(quant_score, 68 if veto_code != "bloqueado_acumulacion" else 28)
 
         math_approved = bool(action in ("LONG", "SHORT") and not veto_code and quant_score >= 72)
+        kelly_risk_pct, pure_kelly_pct = fractional_kelly_bybit_pct(
+            win_prob=win_prob,
+            net_reward_r=max(1.2, tp_ratio - friction_r),
+            max_risk_pct=2.0,
+        )
+
+        # Generar alertas cuantitativas en tiempo real sobre anomalías del Libro Nivel 2 o ventaja matemática
+        rt_alerts: List[Dict[str, str]] = []
+        if wall_event:
+            kind, detail = wall_event.split(":", 1)
+            rt_alerts.append({
+                "type": "WHALE_WALL",
+                "severity": "HIGH",
+                "title": f"🐋 {sym} · {kind.replace('_', ' ')}",
+                "message": f"Libro Nivel 2 en vivo: {detail} | OBI25 {obi_25:+.1f}% · OFI {ofi_pct:+.1f}%.",
+            })
+        if vpin >= 0.64 and hawkes_intensity >= 2.1:
+            flow_dir_lbl = "COMPRADOR" if agg_delta_pct >= 0 else "VENDEDOR"
+            rt_alerts.append({
+                "type": "VPIN_HAWKES",
+                "severity": "HIGH",
+                "title": f"⚡ {sym} · Ráfaga Institucional {flow_dir_lbl}",
+                "message": f"VPIN {vpin:.2f} (flujo informado) + Intensidad Hawkes {hawkes_intensity:.1f}x ({usdt_per_sec:,.0f} USDT/s).",
+            })
+        if math_approved and quant_score >= 78:
+            rt_alerts.append({
+                "type": "QUANT_SIGNAL",
+                "severity": "SIGNAL",
+                "title": f"🧮 {sym} {action} · Ventaja Matemática Demostrada ({quant_score}/100)",
+                "message": (
+                    f"Kolmogorov {win_prob*100:.1f}% · E[R]={expected_net_r:+.2f}R · Hurst={hurst} · "
+                    f"OFI={ofi_pct:+.1f}% · Kelly asigna {kelly_risk_pct:.2f}%."
+                ),
+            })
 
         return {
             "success": True,
@@ -470,6 +605,7 @@ class QuantumOrderBookEngine:
             "m15_bias": m15_bias,
             "adx_m5": round(adx_m5, 1),
             "hurst": hurst,
+            "ou_theta": ou_theta,
             "efficiency_er": eff_er,
             "range_pos_pct": round(range_pos_pct, 1),
             "high_6h": high_6h,
@@ -482,11 +618,17 @@ class QuantumOrderBookEngine:
             "atr_m5": atr_m5,
             "fvg_bull_m15": fvg_bull,
             "fvg_bear_m15": fvg_bear,
+            "kalman_price": round(kalman["kalman_price"], 6),
             "kalman_vel_bps": kalman["vel_bps"],
             "kalman_vel_z": kalman["vel_z"],
             "sigma_bps": kalman["sigma_bps"],
             "obi_5_pct": obi_5,
             "obi_25_pct": obi_25,
+            "ofi_pct": round(ofi_pct, 2),
+            "vpin": vpin,
+            "kyle_lambda": kyle_lambda,
+            "hawkes_intensity": hawkes_intensity,
+            "usdt_per_sec": round(usdt_per_sec, 1),
             "micro_shift_bps": micro_shift_bps,
             "aggressor_delta_pct": agg_delta_pct,
             "whale_pressure_pct": round(whale_pressure, 1),
@@ -510,4 +652,7 @@ class QuantumOrderBookEngine:
             "win_prob": win_prob,
             "friction_r": round(friction_r, 3),
             "expected_net_r": expected_net_r,
+            "kelly_risk_pct": kelly_risk_pct,
+            "pure_kelly_pct": pure_kelly_pct,
+            "realtime_alerts": rt_alerts,
         }

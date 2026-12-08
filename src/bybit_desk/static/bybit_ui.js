@@ -2,6 +2,61 @@ let LAST_STATE = {};
 let LAST_FOCUS = {};
 let SELECTED_SYMBOL = "";
 let FOLLOW_AI = true;
+let NOTIFS_ENABLED = true;
+let LAST_NOTIF_ID = -1;
+let AUDIO_CTX = null;
+
+function playQuantumChime(sev) {
+  if (!NOTIFS_ENABLED) return;
+  try {
+    if (!AUDIO_CTX) AUDIO_CTX = new (window.AudioContext || window.webkitAudioContext)();
+    if (AUDIO_CTX.state === 'suspended') AUDIO_CTX.resume();
+    const osc = AUDIO_CTX.createOscillator();
+    const gain = AUDIO_CTX.createGain();
+    osc.type = sev === 'EXECUTION' ? 'triangle' : 'sine';
+    const baseFreq = sev === 'EXECUTION' ? 880 : (sev === 'SIGNAL' ? 740 : 587);
+    osc.frequency.setValueAtTime(baseFreq, AUDIO_CTX.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.25, AUDIO_CTX.currentTime + 0.16);
+    gain.gain.setValueAtTime(0.08, AUDIO_CTX.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, AUDIO_CTX.currentTime + 0.32);
+    osc.connect(gain);
+    gain.connect(AUDIO_CTX.destination);
+    osc.start();
+    osc.stop(AUDIO_CTX.currentTime + 0.34);
+  } catch (e) {}
+}
+
+function toggleNotifications() {
+  NOTIFS_ENABLED = !NOTIFS_ENABLED;
+  const b = document.getElementById('btnNotif');
+  if (b) {
+    b.textContent = NOTIFS_ENABLED ? '🔔 Alertas en Vivo: ON' : '🔕 Alertas: OFF';
+    b.className = NOTIFS_ENABLED ? 'btn-on' : 'btn-off';
+  }
+  if (NOTIFS_ENABLED) {
+    playQuantumChime('SIGNAL');
+    if ('Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission();
+    }
+  }
+}
+
+function spawnToast(n) {
+  if (!NOTIFS_ENABLED) return;
+  const box = document.getElementById('toastBox');
+  if (!box) return;
+  const el = document.createElement('div');
+  el.className = `toast-item sev-${n.severity || 'INFO'}`;
+  el.onclick = () => { if (n.symbol && n.symbol !== 'BYBIT') selectCoin(n.symbol); el.remove(); };
+  el.innerHTML = `<div class="toast-title">${n.title || n.symbol}</div><div class="toast-msg">${n.message || ''}</div>`;
+  box.prepend(el);
+  setTimeout(() => { if (el.parentNode) el.remove(); }, 8500);
+
+  playQuantumChime(n.severity);
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try { new Notification(n.title || 'Nexus Bybit v5+', { body: n.message || '' }); } catch (e) {}
+  }
+}
 
 async function apiPost(path, body = {}) {
   const r = await fetch(path, {
@@ -204,7 +259,42 @@ function renderFocusInspector(foc) {
     return `<div class="ob-row"><div class="ob-bg-bid" style="width:${w}%;"></div><span class="pos">${fmtPx(b.price)}</span><span style="color:var(--muted);">${fmtUsdCompact(b.usdt)}</span></div>`;
   }).join('');
 
-  // 2) Los 4 Agentes IA sobre la moneda en foco
+  // 2) Ecuaciones Cuánticas L2 en Vivo (Estilo v4+ / v5+ Math Pro)
+  const kVel = Number(d.kalman_vel_bps || 0);
+  const ofi = Number(d.ofi_pct || 0);
+  const vpin = Number(d.vpin || 0);
+  const hwk = Number(d.hawkes_intensity || 1);
+  const wProb = Number(d.win_prob || 0) * 100;
+  const expR = Number(d.expected_net_r || 0);
+  const kelly = Number(d.kelly_risk_pct || 0);
+
+  const elK = document.getElementById('mKalman');
+  if (elK) {
+    elK.textContent = `${kVel >= 0 ? '+' : ''}${kVel.toFixed(1)} bps (Z=${d.kalman_vel_z || 0})`;
+    elK.className = 'm-val ' + (kVel > 1 ? 'pos' : (kVel < -1 ? 'neg' : 'cyn'));
+  }
+  const elH = document.getElementById('mHurst');
+  if (elH) elH.textContent = `H=${d.hurst || 0.5} · θ=${d.ou_theta || 0.05}`;
+
+  const elO = document.getElementById('mOfi');
+  if (elO) {
+    elO.textContent = `${ofi >= 0 ? '+' : ''}${ofi.toFixed(1)}% (OBI ${d.obi_25_pct || 0}%)`;
+    elO.className = 'm-val ' + (ofi >= 8 ? 'pos' : (ofi <= -8 ? 'neg' : ''));
+  }
+  const elV = document.getElementById('mVpin');
+  if (elV) elV.textContent = `VPIN ${vpin.toFixed(2)} · ${hwk.toFixed(1)}x`;
+
+  const elKm = document.getElementById('mKolm');
+  if (elKm) {
+    elKm.textContent = `${wProb.toFixed(1)}% (${expR >= 0 ? '+' : ''}${expR.toFixed(2)}R)`;
+    elKm.className = 'm-val ' + (expR >= 0.30 ? 'pos' : (expR < 0 ? 'neg' : 'amb'));
+  }
+  const elKl = document.getElementById('mKelly');
+  if (elKl) elKl.textContent = `Kelly ${kelly.toFixed(2)}% · λ=${d.kyle_lambda || 0}`;
+
+  const mb = document.getElementById('mathModeBadge');
+  if (mb) mb.textContent = LAST_STATE.ai_ambush_enabled ? 'Híbrido IA + Math' : '⚡ Motor v5+ Directo (0ms)';
+
   const wp = Number(d.whale_pressure_pct || 0);
   const bw = d.whale_bid_wall || ob.whale_bid_wall || {};
   const aw = d.whale_ask_wall || ob.whale_ask_wall || {};
@@ -212,34 +302,22 @@ function renderFocusInspector(foc) {
   document.getElementById('agWhaleTxt').textContent =
     `Muro Compra: ${fmtUsdCompact(bw.usdt)} en $${fmtPx(bw.price)} | Muro Venta: ${fmtUsdCompact(aw.usdt)} en $${fmtPx(aw.price)} | Cinta: ${tf.aggressor_delta_pct || 0}% · Funding ${d.funding_rate_bps || 0} bps.`;
 
-  document.getElementById('agStructTag').textContent = `H=${d.hurst || '0.50'} · ADX ${d.adx_m5 || 0}`;
-  document.getElementById('agStructTxt').textContent = d.veto_es
-    ? `Filtro activo: ${d.veto_es} (H1 ${d.h1_bias || 'NEUTRAL'}, Rango 6h al ${d.range_pos_pct || 50}%).`
-    : `Estructura limpia (${d.regime_es || 'Activa'}): H1 ${d.h1_bias}, M15 ${d.m15_bias}, Rango 6h al ${d.range_pos_pct}% con E[R] ${d.expected_net_r >= 0 ? '+' : ''}${d.expected_net_r}R.`;
-
   const bearBox = document.getElementById('agBearBox');
   const cmdBox = document.getElementById('agCmdBox');
-  bearBox.className = 'agent-box' + (ai.busy && ai.target_symbol === sym && ai.phase === 'STEP_1_BEAR_CRITIC' ? ' thinking' : '');
-  cmdBox.className = 'agent-box' + (ai.busy && ai.target_symbol === sym && ai.phase === 'STEP_2_COMMANDER' ? ' thinking' : '');
-
-  if (ai.busy && ai.target_symbol === sym && ai.phase === 'STEP_1_BEAR_CRITIC') {
-    document.getElementById('agBearTag').className = 'pill pill-chop';
-    document.getElementById('agBearTag').textContent = `Pensando (${ai.elapsed_sec}s)`;
-    document.getElementById('agBearTxt').textContent = `Claude Opus está buscando trampas, muros contrarios L2 y falsos rompimientos en ${sym}...`;
-  } else if (card && card.bear_note) {
-    document.getElementById('agBearTag').className = 'pill ' + (card.status === 'AMBUSH_ARMED' ? 'pill-long' : 'pill-veto');
-    document.getElementById('agBearTag').textContent = card.status === 'AMBUSH_ARMED' ? 'Pista Limpia' : 'Alerta Trampa';
-    document.getElementById('agBearTxt').textContent = card.bear_note;
-  } else {
-    document.getElementById('agBearTag').className = 'pill pill-hold';
-    document.getElementById('agBearTag').textContent = 'En Espera';
-    document.getElementById('agBearTxt').textContent = d.math_approved
-      ? 'En cola para auditoría adversarial del Abogado del Diablo.'
-      : 'No gasta tokens aún: esperando que la moneda supere primero el filtro matemático.';
-  }
+  if (bearBox) bearBox.style.display = LAST_STATE.ai_ambush_enabled ? 'block' : 'none';
 
   const confFill = document.getElementById('agConfFill');
-  if (card) {
+  if (!LAST_STATE.ai_ambush_enabled) {
+    const qSc = Number(d.quant_score || 0);
+    const okMath = Boolean(d.math_approved && qSc >= 78 && expR >= 0.32);
+    document.getElementById('agCmdTag').className = 'pill ' + (okMath ? 'pill-armed' : (d.is_accumulation_chop ? 'pill-chop' : 'pill-hold'));
+    document.getElementById('agCmdTag').textContent = okMath ? `⚡ DISPARO LISTO (${qSc})` : `Score ${qSc}/100`;
+    document.getElementById('agCmdTxt').textContent = d.veto_es
+      ? `Freno Matemático: ${d.veto_es}`
+      : `Ventaja Cuántica Lista (${d.candidate_action}): Kolmogorov ${wProb.toFixed(1)}%, E[R]=${expR >= 0 ? '+' : ''}${expR.toFixed(2)}R, Kelly ${kelly.toFixed(2)}% (SL ${fmtPx(d.sl_price)} → TP ${fmtPx(d.tp_price)}).`;
+    confFill.style.width = `${Math.min(100, qSc)}%`;
+    confFill.style.background = okMath ? 'var(--green)' : 'var(--cyan)';
+  } else if (card) {
     const cVal = Number(card.confidence || 0);
     const armed = card.status === 'AMBUSH_ARMED';
     document.getElementById('agCmdTag').className = 'pill ' + (armed ? 'pill-armed' : 'pill-veto');
@@ -442,6 +520,29 @@ async function refreshState() {
 
     renderBrainPipeline(st);
     renderRadarTable();
+
+    // Notificaciones L2 y Señales Matemáticas en Tiempo Real
+    const notifs = st.live_notifications || [];
+    if (notifs.length > 0) {
+      if (LAST_NOTIF_ID === -1) {
+        LAST_NOTIF_ID = notifs[0].id;
+      } else {
+        const fresh = notifs.filter(n => n.id > LAST_NOTIF_ID).reverse();
+        fresh.forEach(n => spawnToast(n));
+        if (notifs[0].id > LAST_NOTIF_ID) LAST_NOTIF_ID = notifs[0].id;
+      }
+    }
+    const boxN = document.getElementById('boxNotifs');
+    if (boxN) {
+      boxN.innerHTML = notifs.map(n => `
+        <div class="stream-item" onclick="selectCoin('${n.symbol !== 'BYBIT' ? n.symbol : ''}')" style="cursor:pointer;border-left:3px solid ${n.severity === 'EXECUTION' ? 'var(--green)' : (n.severity === 'SIGNAL' ? 'var(--amber)' : 'var(--cyan)')};">
+          <div style="display:flex;justify-content:space-between;font-size:10.8px;font-weight:700;margin-bottom:2px;">
+            <span>${n.title}</span><span style="color:var(--muted);">${n.timestamp}</span>
+          </div>
+          <div style="color:#cbd8f6;">${n.message}</div>
+        </div>
+      `).join('') || '<div style="color:var(--muted);font-size:11.8px;">Vigilando los 10 Libros Nivel 2 en vivo: aquí saltarán al instante muros de ballenas plantados/retirados, ráfagas VPIN/Hawkes y señales matemáticas Kolmogorov + Kelly.</div>';
+    }
 
     // Posiciones abiertas
     document.getElementById('tbOpen').innerHTML = opens.map(p => {

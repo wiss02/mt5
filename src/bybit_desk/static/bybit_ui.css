@@ -203,3 +203,36 @@ tr.radar-row.selected { background: rgba(247, 166, 0, 0.11); border-left: 3px so
 .ambush-armed { border-left: 4px solid var(--green); }
 .ambush-veto { border-left: 4px solid var(--red); }
 .mini-btn { padding: 3px 7px; font-size: 10.8px; border-radius: 5px; }
+
+/* Grid de Fórmulas Cuánticas en Vivo (Estilo v4+ / v5+ Math Pro) */
+.math-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 8px;
+}
+.math-chip {
+  background: rgba(8, 13, 25, 0.85); border: 1px solid rgba(56, 82, 130, 0.34);
+  border-radius: 8px; padding: 6px 8px; font-size: 11px;
+}
+.math-chip .m-lbl { color: var(--muted); font-size: 10px; text-transform: uppercase; }
+.math-chip .m-val { font-weight: 800; font-size: 13px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+/* Notificaciones Toast Flotantes en Tiempo Real */
+.toast-container {
+  position: fixed; top: 16px; right: 16px; z-index: 9999;
+  display: flex; flex-direction: column; gap: 9px; max-width: 375px; pointer-events: none;
+}
+.toast-item {
+  pointer-events: auto; background: rgba(13, 20, 36, 0.97);
+  border: 1px solid var(--cyan); border-left: 4px solid var(--cyan);
+  border-radius: 11px; padding: 10px 13px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  animation: slideInToast 0.28s ease-out; cursor: pointer;
+}
+.toast-item.sev-EXECUTION { border-color: var(--green); border-left-color: var(--green); }
+.toast-item.sev-SIGNAL { border-color: var(--amber); border-left-color: var(--amber); }
+.toast-item.sev-HIGH { border-color: var(--purple); border-left-color: var(--purple); }
+@keyframes slideInToast {
+  from { transform: translateX(60px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.toast-title { font-size: 12.2px; font-weight: 800; margin-bottom: 3px; color: #ffffff; }
+.toast-msg { font-size: 11.4px; color: #cbd8f6; line-height: 1.36; }
+

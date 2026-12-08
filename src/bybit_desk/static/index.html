@@ -19,7 +19,8 @@
       </div>
     </div>
     <div class="ctrl-bar">
-      <button id="btnFollow" class="btn-follow-on" onclick="toggleFollowAi()" title="Salta automáticamente a la moneda que la IA está investigando">🎯 Seguir Foco IA: ON</button>
+      <button id="btnNotif" class="btn-on" onclick="toggleNotifications()" title="Notificaciones flotantes, de escritorio Windows y sonar en tiempo real">🔔 Alertas en Vivo: ON</button>
+      <button id="btnFollow" class="btn-follow-on" onclick="toggleFollowAi()" title="Salta automáticamente a la moneda líder">🎯 Seguir Líder: ON</button>
       <select id="selMode" onchange="switchMode(this.value)">
         <option value="DEMO">🟢 DEMO (Trading de Prueba)</option>
         <option value="REAL">🔴 REAL (Dinero Real)</option>
@@ -124,30 +125,53 @@
       <div class="ob-ladder" id="obBids"></div>
     </div>
 
-    <!-- 3. Cómo piensan los 4 Agentes IA sobre la moneda en foco -->
+    <!-- 3. Motor Matemático Cuántico v5+ (Estilo 8040 Oro + Libro L2 en Vivo) -->
     <div class="card">
       <div class="card-hdr">
-        <span>🧠 Mesa de los 4 Agentes IA (<span id="agSym">—</span>)</span>
-        <span style="font-size:11px;color:var(--muted);">Exige &ge; 85%</span>
+        <span>🧮 Ecuaciones Cuánticas L2 en Vivo (<span id="agSym">—</span>)</span>
+        <span style="font-size:11px;color:var(--cyan);" id="mathModeBadge">Motor v5+ Directo</span>
+      </div>
+      <div class="math-grid">
+        <div class="math-chip">
+          <div class="m-lbl">Kalman 2D Cinemático</div>
+          <div class="m-val cyn" id="mKalman">0.00 bps</div>
+        </div>
+        <div class="math-chip">
+          <div class="m-lbl">Hurst H(t) &amp; O-U &theta;</div>
+          <div class="m-val amb" id="mHurst">H=0.50 · &theta;=0.05</div>
+        </div>
+        <div class="math-chip">
+          <div class="m-lbl">Stoikov OFI (Colas L2)</div>
+          <div class="m-val" id="mOfi">0.0%</div>
+        </div>
+        <div class="math-chip">
+          <div class="m-lbl">VPIN Toxicidad &amp; Hawkes</div>
+          <div class="m-val pur" id="mVpin">0.00 · 1.0x</div>
+        </div>
+        <div class="math-chip">
+          <div class="m-lbl">Kolmogorov P(TP&lt;SL)</div>
+          <div class="m-val pos" id="mKolm">0.0% (+0.00R)</div>
+        </div>
+        <div class="math-chip">
+          <div class="m-lbl">Kelly Fraccional &amp; Kyle &lambda;</div>
+          <div class="m-val cyn" id="mKelly">0.00% · &lambda;=0</div>
+        </div>
       </div>
       <div class="agents-stack">
         <div class="agent-box" id="agWhaleBox">
-          <div class="agent-top"><span>🐋 1. Cazador de Ballenas L2</span><span class="cyn" id="agWhaleTag">—</span></div>
+          <div class="agent-top"><span>🐋 Muros Reales &amp; Cinta L2</span><span class="cyn" id="agWhaleTag">—</span></div>
           <div style="color:var(--muted);" id="agWhaleTxt">Esperando lectura de profundidad L2...</div>
         </div>
-        <div class="agent-box" id="agStructBox">
-          <div class="agent-top"><span>📐 2. Filtro Anti-Acumulación</span><span class="amb" id="agStructTag">—</span></div>
-          <div style="color:var(--muted);" id="agStructTxt">Midiendo exponente fractal de Hurst y rango 6h...</div>
-        </div>
-        <div class="agent-box" id="agBearBox">
-          <div class="agent-top"><span>🐻 3. Abogado del Diablo (Veto Real)</span><span id="agBearTag" class="pill pill-hold">Vigilando</span></div>
-          <div style="color:#dbe6ff;" id="agBearTxt">Listo para bloquear cualquier trampa o muro contrario antes del 1:2.</div>
-        </div>
         <div class="agent-box" id="agCmdBox">
-          <div class="agent-top"><span>👑 4. Comandante de Emboscada</span><span id="agCmdTag" class="pill pill-hold">—</span></div>
-          <div style="color:#eef4ff;" id="agCmdTxt">Solo deja una trampa armada si los otros 3 filtros confluyen con nota &ge; 85%.</div>
-          <div class="conf-track"><div class="conf-fill" id="agConfFill" style="width:0%;background:var(--purple);"></div></div>
+          <div class="agent-top"><span>⚡ Veredicto Matemático / IA</span><span id="agCmdTag" class="pill pill-hold">—</span></div>
+          <div style="color:#eef4ff;" id="agCmdTxt">Evaluando esperanza matemática neta de comisiones...</div>
+          <div class="conf-track"><div class="conf-fill" id="agConfFill" style="width:0%;background:var(--cyan);"></div></div>
         </div>
+        <div class="agent-box" id="agBearBox" style="display:none;">
+          <div class="agent-top"><span>🐻 Abogado del Diablo IA</span><span id="agBearTag" class="pill pill-hold">—</span></div>
+          <div style="color:#dbe6ff;" id="agBearTxt"></div>
+        </div>
+        <div id="agStructBox" style="display:none;"><span id="agStructTag"></span><span id="agStructTxt"></span></div>
       </div>
     </div>
   </section>
@@ -193,8 +217,16 @@
     <div>
       <div class="card" style="margin-bottom:11px;">
         <div class="card-hdr">
-          <span>🎯 Trampas Pre-Armadas &amp; Decisiones Recientes de la IA</span>
-          <span style="font-size:11px;color:var(--muted);">Clic para enfocar</span>
+          <span>🔔 Radar de Notificaciones L2 &amp; Señales Matemáticas en Tiempo Real</span>
+          <span style="font-size:11px;color:var(--cyan);">Clic para abrir moneda</span>
+        </div>
+        <div class="stream-list" id="boxNotifs"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:11px;">
+        <div class="card-hdr">
+          <span>🎯 Emboscadas Opcionales IA</span>
+          <span style="font-size:11px;color:var(--muted);">Modo Híbrido</span>
         </div>
         <div id="boxAmbushes"></div>
       </div>
@@ -214,6 +246,7 @@
     </div>
   </section>
 
+  <div class="toast-container" id="toastBox"></div>
   <script src="/bybit_ui.js"></script>
 </body>
 </html>

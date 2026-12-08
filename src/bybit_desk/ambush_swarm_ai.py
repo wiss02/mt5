@@ -454,15 +454,21 @@ class AmbushSwarmAI:
         px = float(dossier.get("live_price") or 0.0)
 
         if not self.enabled:
-            if int(dossier.get("quant_score") or 0) >= 80:
+            q_score = int(dossier.get("quant_score") or 0)
+            exp_r = float(dossier.get("expected_net_r") or 0.0)
+            w_prob = float(dossier.get("win_prob") or 0.0)
+            if q_score >= 78 and exp_r >= 0.32 and w_prob >= 0.44:
                 return {
                     "authorized": True,
-                    "source": "PURE_QUANT",
+                    "source": "QUANTUM_MATH_V5",
                     "tp_ratio": float(dossier.get("tp_ratio") or 2.08),
-                    "confidence": int(dossier.get("quant_score") or 80),
-                    "reason": "Modo Cuántico Puro activo (score >= 80).",
+                    "confidence": q_score,
+                    "reason": (
+                        f"Ventaja Cuántica Demostrada ({q_score}/100): Kolmogorov {w_prob*100:.1f}%, "
+                        f"E[R]={exp_r:+.2f}R, OFI={dossier.get('ofi_pct', 0):+.1f}%, VPIN={dossier.get('vpin', 0):.2f}."
+                    ),
                 }
-            return {"authorized": False, "source": "PURE_QUANT_WAIT", "reason": "Score cuántico < 80."}
+            return {"authorized": False, "source": "PURE_QUANT_WAIT", "reason": "Esperando ventaja matemática >= 78 y E[R] >= +0.32R."}
 
         self.prune_expired()
         with self._lock:

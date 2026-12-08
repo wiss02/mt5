@@ -72,16 +72,21 @@ class BybitQuantumOrchestrator:
         )
         self.trade_manager = BybitCleanTradeManager()
         self.ambush_swarm = AmbushSwarmAI()
+        # Por defecto opera en Modo Matemático Cuántico Puro v5+ (estilo 8040 Oro: 0 ms, 0 tokens, Libro L2 en vivo)
+        self.ambush_swarm.enabled = False
 
         # Caché ligero para velas M15 y H1 (refrescadas cada 35s para no saturar API pública)
         self._htf_cache: Dict[Tuple[str, str], Tuple[float, pd.DataFrame]] = {}
         self._symbol_cooldown_until: Dict[str, float] = {}
+        self._notif_seq: int = int(time.time() * 10) % 1_000_000
+        self._notif_cooldown: Dict[Tuple[str, str], float] = {}
 
         self.last_wallet: Dict[str, Any] = {}
         self.last_positions: List[Dict[str, Any]] = []
         self.last_closed_pnl: List[Dict[str, Any]] = []
         self.last_radar: List[Dict[str, Any]] = []
         self.recent_events: List[Dict[str, Any]] = []
+        self.live_notifications: List[Dict[str, Any]] = []
         self.guardian_actions: List[Dict[str, Any]] = []
         self.scan_cycles: int = 0
         self.fast_cycles: int = 0
@@ -100,6 +105,36 @@ class BybitQuantumOrchestrator:
                 "message": message,
             })
             del self.recent_events[60:]
+
+    def push_notification(
+        self,
+        *,
+        notif_type: str,
+        severity: str,
+        symbol: str,
+        title: str,
+        message: str,
+        cooldown_sec: float = 95.0,
+    ) -> None:
+        """Emite una notificación en tiempo real (con ID único incremental para Toast + Audio + Desktop Notification)."""
+        now_m = time.monotonic()
+        cd_key = (symbol.upper(), notif_type.upper())
+        with self._lock:
+            if cooldown_sec > 0 and now_m < self._notif_cooldown.get(cd_key, 0.0):
+                return
+            self._notif_cooldown[cd_key] = now_m + cooldown_sec
+            self._notif_seq += 1
+            item = {
+                "id": self._notif_seq,
+                "timestamp": datetime.now().strftime("%H:%M:%S"),
+                "type": notif_type,
+                "severity": severity,
+                "symbol": symbol.upper(),
+                "title": title,
+                "message": message,
+            }
+            self.live_notifications.insert(0, item)
+            del self.live_notifications[35:]
 
     def connect(self, mode: Optional[str] = None) -> bool:
         with self._lock:
@@ -201,6 +236,14 @@ class BybitQuantumOrchestrator:
             for a in acts:
                 self.guardian_actions.insert(0, {"timestamp": datetime.now().strftime("%H:%M:%S"), "message": a})
                 self.push_event("GUARDIAN", a)
+                self.push_notification(
+                    notif_type="GUARDIAN",
+                    severity="EXECUTION",
+                    symbol="BYBIT",
+                    title="🛡️ Candado Cuántico 1:2 / Break-Even",
+                    message=a,
+                    cooldown_sec=5.0,
+                )
             del self.guardian_actions[40:]
         return {"connected": True, "open_count": len(positions), "actions": acts}
 
@@ -244,6 +287,17 @@ class BybitQuantumOrchestrator:
             sym = d["symbol"]
             act = d["candidate_action"]
             spec = self.connector.get_symbol_spec(sym) or {}
+            eff_kelly_risk = min(self.risk_pct, float(d.get("kelly_risk_pct") or self.risk_pct)) if float(d.get("kelly_risk_pct") or 0) > 0 else self.risk_pct
+
+            for al in (d.get("realtime_alerts") or []):
+                self.push_notification(
+                    notif_type=str(al.get("type") or "L2_ALERT"),
+                    severity=str(al.get("severity") or "INFO"),
+                    symbol=sym,
+                    title=str(al.get("title") or sym),
+                    message=str(al.get("message") or ""),
+                    cooldown_sec=95.0,
+                )
 
             if act in ("LONG", "SHORT") and spec and wallet_eq > 0:
                 sizing = self.risk_guardian.size_and_validate(
@@ -255,7 +309,7 @@ class BybitQuantumOrchestrator:
                     spec=spec,
                     wallet_equity=wallet_eq,
                     open_positions=positions,
-                    requested_risk_pct=self.risk_pct,
+                    requested_risk_pct=eff_kelly_risk,
                     mirror_capital_usdt=self.mirror_capital_usdt,
                     realized_pnl_today=today_pnl,
                 )
@@ -310,12 +364,12 @@ class BybitQuantumOrchestrator:
             lead = dossiers[0]
             chop_cnt = sum(1 for x in dossiers if x.get("is_accumulation_chop"))
             self.ambush_swarm.push_thought(
-                "Radar Cuántico L2",
-                "📡",
+                "Motor Cuántico L2 v5+",
+                "🧮",
                 lead["symbol"],
-                f"Barrido #{self.scan_cycles + 1} ({len(dossiers)} libros L2): líder {lead['symbol']} "
-                f"({lead['candidate_action']} · Score {lead['quant_score']} · Ballenas {lead['whale_pressure_pct']:+.1f}% · "
-                f"Hurst {lead['hurst']}) | {chop_cnt} en acumulación descartada(s).",
+                f"Pulso #{self.scan_cycles + 1}: líder {lead['symbol']} ({lead['candidate_action']} · Score {lead['quant_score']}) "
+                f"| Stoikov OFI {lead.get('ofi_pct', 0):+.1f}% · VPIN {lead.get('vpin', 0):.2f} · Hawkes {lead.get('hawkes_intensity', 1):.1f}x "
+                f"· Hurst {lead['hurst']} · Kolmogorov {(lead.get('win_prob', 0)*100):.1f}% ({lead.get('expected_net_r', 0):+.2f}R) | {chop_cnt} cajón(es) filtrado(s).",
             )
 
         with self._lock:
@@ -351,6 +405,7 @@ class BybitQuantumOrchestrator:
         if not spec:
             return {"success": False, "error": f"Sin especificación de contrato para {sym}."}
 
+        eff_kelly_risk = min(self.risk_pct, float(dossier.get("kelly_risk_pct") or self.risk_pct)) if float(dossier.get("kelly_risk_pct") or 0) > 0 else self.risk_pct
         sizing = self.risk_guardian.size_and_validate(
             symbol=sym,
             action=act,
@@ -360,7 +415,7 @@ class BybitQuantumOrchestrator:
             spec=spec,
             wallet_equity=wallet_eq,
             open_positions=open_positions,
-            requested_risk_pct=self.risk_pct,
+            requested_risk_pct=eff_kelly_risk,
             mirror_capital_usdt=self.mirror_capital_usdt,
             realized_pnl_today=today_pnl,
         )
@@ -389,11 +444,18 @@ class BybitQuantumOrchestrator:
                 trade_style=str(dossier.get("trade_style") or "DIRECT_1_TO_2"),
                 is_counter_trend=bool(dossier.get("is_counter_trend")),
             )
-            self.push_event(
-                "EXECUTION",
+            exec_msg = (
                 f"🚀 [{tag_source}] {sym} {act} {sizing['qty_str']} (${sizing['notional_usd']} · {sizing['effective_leverage']}x) "
-                f"| SL {res['sl']} | TP {res['tp']} | Riesgo c/comisión ${sizing['actual_risk_usdt']} ({sizing['actual_risk_pct']}%).",
+                f"| SL {res['sl']} | TP {res['tp']} | Kelly {sizing['actual_risk_pct']}% (${sizing['actual_risk_usdt']} c/comisión)."
+            )
+            self.push_event("EXECUTION", exec_msg, symbol=sym)
+            self.push_notification(
+                notif_type="EXECUTION",
+                severity="EXECUTION",
                 symbol=sym,
+                title=f"🚀 ORDEN EJECUTADA EN BYBIT · {sym} {act}",
+                message=exec_msg,
+                cooldown_sec=2.0,
             )
         else:
             self.push_event("ERROR", f"Rechazo Bybit en {sym}: {res.get('error')}", symbol=sym)
@@ -551,6 +613,7 @@ class BybitQuantumOrchestrator:
                 "ambush_audit_log": self.ambush_swarm.audit_log[:15],
                 "radar": self.last_radar,
                 "guardian_actions": self.guardian_actions[:20],
+                "live_notifications": self.live_notifications[:25],
                 "recent_events": self.recent_events[:35],
                 "closed_pnl": self.last_closed_pnl[:25],
                 "telemetry": {
