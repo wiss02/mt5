@@ -69,11 +69,11 @@ def resolve_catalog_symbol(target: str | None, names: list[str], prefer_cent: bo
     if not target or not names:
         return None
     available = set(names)
-    if target in available and not (prefer_cent and not target.lower().endswith(".sc")):
+    if target in available and not (prefer_cent and not target.lower().endswith((".sc", ".pc"))):
         return target
 
     clean = target.upper()
-    for suf in (".SC", ".R", ".M", ".PRO", ".ECN", "+"):
+    for suf in (".SC", ".PC", ".R", ".M", ".PRO", ".ECN", "+"):
         if len(clean) > 5 and clean.endswith(suf):
             clean = clean[: -len(suf)]
             break
@@ -83,9 +83,9 @@ def resolve_catalog_symbol(target: str | None, names: list[str], prefer_cent: bo
     for idx, pref in enumerate(prefixes):
         for name in names:
             if _is_valid_broker_variant(name, pref):
-                is_sc = name.lower().endswith(".sc")
+                is_cent = name.lower().endswith((".sc", ".pc"))
                 exact = name.upper() == pref.upper()
-                rank = (0 if is_sc else 1) if prefer_cent else (0 if exact else 1)
+                rank = (0 if is_cent else 1) if prefer_cent else (0 if exact else (1 if not is_cent else 2))
                 candidates.append((rank, idx, len(name), name))
     if candidates:
         candidates.sort()
@@ -295,9 +295,9 @@ class MT5ReadService:
             else:
                 resolved_watch = []
                 for sym in watch:
-                     hit = sym if sym in available else resolve_catalog_symbol(sym, names, prefer_cent=prefer_cent)
-                     if hit and hit in available and hit not in resolved_watch:
-                         resolved_watch.append(hit)
+                    hit = resolve_catalog_symbol(sym, names, prefer_cent=prefer_cent) if (prefer_cent or sym not in available) else sym
+                    if hit and hit in available and hit not in resolved_watch:
+                        resolved_watch.append(hit)
                 selected = resolved_watch
             resolved_focus = resolve_catalog_symbol(focus, names, prefer_cent=prefer_cent) if focus else None
             active = resolved_focus if resolved_focus in available else next(iter(selected), None)

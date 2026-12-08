@@ -64,6 +64,18 @@ class MT5ServiceTests(unittest.TestCase):
         self.assertEqual(result["focus"], "XAUUSD.sc")
         capture.assert_called_once_with(["XAUUSD.sc"], "XAUUSD.sc", "H1")
 
+    def test_procent_pc_suffix_prioritized_on_usc_account(self):
+        names = ["EURUSD", "EURUSD.pc", "GBPUSD", "GBPUSD.pc", "USDJPY", "USDJPY.pc", "XAUUSD.pc", "USOUSD.pc", "BTCUSD.sc"]
+        chosen = suggested_symbols(names, limit=7, prefer_cent=True)
+        self.assertEqual(chosen, ["XAUUSD.pc", "USOUSD.pc", "EURUSD.pc", "GBPUSD.pc", "USDJPY.pc", "BTCUSD.sc"])
+        service = MT5ReadService()
+        with patch.object(service, "status", return_value={"connected": True, "account": {"currency": "USC"}}), \
+             patch.object(service, "symbols", return_value=names), \
+             patch.object(service, "snapshot", return_value={}):
+            res = service.dashboard(["EURUSD", "GBPUSD", "XAUUSD"], "EURUSD", "M15")
+        self.assertEqual(res["watch"], ["EURUSD.pc", "GBPUSD.pc", "XAUUSD.pc"])
+        self.assertEqual(res["focus"], "EURUSD.pc")
+
 
 if __name__ == "__main__":
     unittest.main()

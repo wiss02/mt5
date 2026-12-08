@@ -78,7 +78,7 @@ class RiskCalculator:
                 return cached_entry[1]
 
         base_clean = raw.upper()
-        for suf in (".SC", ".R", ".M", ".PRO", ".ECN", "+"):
+        for suf in (".SC", ".PC", ".R", ".M", ".PRO", ".ECN", "+"):
             if len(base_clean) > 5 and base_clean.endswith(suf):
                 base_clean = base_clean[: -len(suf)]
                 break
@@ -87,7 +87,7 @@ class RiskCalculator:
         mt5.symbol_select(raw, True)
         explicit_info = mt5.symbol_info(raw)
         if explicit_info and getattr(explicit_info, "trade_mode", 1) != 0:
-            if not (prefer_cent and not raw.lower().endswith(".sc")):
+            if not (prefer_cent and not raw.lower().endswith((".sc", ".pc"))):
                 if acct_login > 0:
                     _RESOLVED_SYMBOL_CACHE[cache_key] = (time.monotonic(), explicit_info.name)
                 return explicit_info.name
@@ -98,7 +98,7 @@ class RiskCalculator:
             for prefix in search_prefixes:
                 mt5.symbol_select(prefix, True)
                 p_info = mt5.symbol_info(prefix)
-                if p_info and getattr(p_info, "trade_mode", 1) != 0 and not p_info.name.lower().endswith(".sc"):
+                if p_info and getattr(p_info, "trade_mode", 1) != 0 and not p_info.name.lower().endswith((".sc", ".pc")):
                     if acct_login > 0:
                         _RESOLVED_SYMBOL_CACHE[cache_key] = (time.monotonic(), p_info.name)
                     return p_info.name
@@ -116,9 +116,9 @@ class RiskCalculator:
             for s in all_symbols:
                 if _is_valid_broker_variant(s.name, prefix):
                     tradable = getattr(s, "trade_mode", 1) != 0
-                    is_sc = s.name.lower().endswith(".sc")
+                    is_cent = s.name.lower().endswith((".sc", ".pc"))
                     exact = s.name.upper() == prefix.upper()
-                    cent_rank = (0 if is_sc else 1) if prefer_cent else (0 if exact else (1 if not is_sc else 2))
+                    cent_rank = (0 if is_cent else 1) if prefer_cent else (0 if exact else (1 if not is_cent else 2))
                     matched.append((0 if tradable else 1, cent_rank, idx, len(s.name), s.name))
 
         if matched:
@@ -588,7 +588,26 @@ class RiskCalculator:
                         mt5_order_type, resolved_sym, float(lot_size), float(entry_price), float(optimal_sl)
                     )
                     if broker_profit_sl is not None:
-                        self.validate_broker_loss(broker_profit_sl, lot_details)
+                        try:
+                            self.validate_broker_loss(broker_profit_sl, lot_details)
+                        except ValueError:
+                            v_step = float(lot_details.get("volume_step") or 0.01)
+                            v_min = float(lot_details.get("volume_min") or 0.01)
+                            trimmed = round(float(lot_size) - v_step, 4)
+                            if trimmed >= v_min - 1e-9:
+                                lot_size, lot_details = self.size_from_tick(
+                                    resolved_sym, entry_price, optimal_sl, account_balance,
+                                    risk_pct if risk_pct is not None else self.risk_pct,
+                                    tick, requested_volume=trimmed,
+                                )
+                                self.validate_broker_loss(
+                                    mt5.order_calc_profit(
+                                        mt5_order_type, resolved_sym, float(lot_size), float(entry_price), float(optimal_sl)
+                                    ),
+                                    lot_details,
+                                )
+                            else:
+                                raise
             except ValueError as error:
                 return {"success": False, "error": str(error)}
 

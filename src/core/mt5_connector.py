@@ -570,9 +570,24 @@ class MT5Connector:
                         symbol, price, actual_sl, account.balance, risk_pct,
                         RiskCalculator.broker_tick_specs(live_symbol_info), requested_volume=volume,
                     )
-                    RiskCalculator.validate_broker_loss(
-                        mt5.order_calc_profit(action_type, symbol, order_volume, price, actual_sl), details
-                    )
+                    try:
+                        RiskCalculator.validate_broker_loss(
+                            mt5.order_calc_profit(action_type, symbol, order_volume, price, actual_sl), details
+                        )
+                    except ValueError:
+                        v_step = float(getattr(live_symbol_info, "volume_step", 0.01) or 0.01)
+                        v_min = float(getattr(live_symbol_info, "volume_min", 0.01) or 0.01)
+                        trimmed = round(order_volume - v_step, 4)
+                        if volume is None and trimmed >= v_min - 1e-9:
+                            order_volume, details = RiskCalculator.size_from_tick(
+                                symbol, price, actual_sl, account.balance, risk_pct,
+                                RiskCalculator.broker_tick_specs(live_symbol_info), requested_volume=trimmed,
+                            )
+                            RiskCalculator.validate_broker_loss(
+                                mt5.order_calc_profit(action_type, symbol, order_volume, price, actual_sl), details
+                            )
+                        else:
+                            raise
                 except ValueError as error:
                     return {"success": False, "error": str(error)}
 
