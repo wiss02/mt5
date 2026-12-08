@@ -76,6 +76,14 @@ class MT5ServiceTests(unittest.TestCase):
         self.assertEqual(res["watch"], ["EURUSD.pc", "GBPUSD.pc", "XAUUSD.pc"])
         self.assertEqual(res["focus"], "EURUSD.pc")
 
+    def test_can_open_live_position_uses_imported_magic_number(self):
+        from src.web.app import _can_open_live_position
+        with patch("src.web.app._is_daily_rollover_blackout", return_value=(False, "")):
+            ok_fx, msg_fx = _can_open_live_position("EURUSD.pc", "SELL", [])
+            ok_gold, msg_gold = _can_open_live_position("XAUUSD.pc", "BUY", [])
+        self.assertTrue(ok_fx, msg_fx)
+        self.assertTrue(ok_gold, msg_gold)
+
 
 if __name__ == "__main__":
     unittest.main()

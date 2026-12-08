@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.core.mt5_connector import TIMEFRAMES, TERMINAL_CONFIGS, _is_terminal_process_running
+from src.core.mt5_connector import MAGIC_NUMBER, TIMEFRAMES, TERMINAL_CONFIGS, _is_terminal_process_running
 from src.core.manual_trader import ManualTrader
 from src.core.risk_calculator import RiskCalculator
 from src.core.command_chat import load_chat_history, append_chat_message, handle_user_chat_command, feed_agent_context
@@ -461,7 +461,7 @@ def run_live_committee_scan(service: MT5ReadService, symbols: list[str] | None =
                     for ia in intra_acts:
                         logs.insert(0, {"timestamp": datetime.now().strftime("%H:%M:%S"), "level": "ACTION", "message": ia})
                 except Exception:
-                    pass
+                    logging.exception("Error en vigilancia intra-ciclo de SL")
             sym = opp.get("symbol")
             skill_hm = heatmap_by_sym.get(str(sym).upper()) or next(
                 (v for k, v in heatmap_by_sym.items() if str(sym).upper().startswith(k[:5])), {}
@@ -830,88 +830,100 @@ def run_live_committee_scan(service: MT5ReadService, symbols: list[str] | None =
                                         _ALERT_QUEUE.mark_processed(pend["id"], verdict=f"CLI_{verdict_lbl}")
 
                                 if verdict_lbl == "APPROVE" and run_auto:
-                                    with service._lock:
-                                        if _cli_execution_is_current(service, audit_context):
-                                            live_pos = service.connector.get_open_positions()
-                                            live_acct = service.connector.get_account_summary() or {}
-                                            live_pnl = _TRADE_JOURNAL.get_today_realized_pnl(
-                                                account_login=live_acct.get("login"),
-                                                account_mode=live_acct.get("mode", service.connector.active_mode),
-                                            )
-                                            can_open, why_block = _can_open_live_position(
-                                                target_sym,
-                                                target_act,
-                                                live_pos,
-                                                account=live_acct,
-                                                realized_pnl_today=live_pnl,
-                                            )
-                                            claim_ok = (
-                                                True
-                                                if fallback_director_approve
-                                                else _claim_cli_execution(
-                                                    service, bridge, audit_context, target_broker_sym, target_act, cli_res
+                                    try:
+                                        with service._lock:
+                                            if _cli_execution_is_current(service, audit_context):
+                                                live_pos = service.connector.get_open_positions()
+                                                live_acct = service.connector.get_account_summary() or {}
+                                                live_pnl = _TRADE_JOURNAL.get_today_realized_pnl(
+                                                    account_login=live_acct.get("login"),
+                                                    account_mode=live_acct.get("mode", service.connector.active_mode),
                                                 )
-                                            )
-                                            if can_open and claim_ok:
-                                                chosen_tp_r = cli_res.get("optimal_tp_ratio") or plan_snap.get("effective_tp_ratio")
-                                                exec_tag = f"DirFB-{dir_score_snap}" if fallback_director_approve else f"CLI-{cli_res.get('confidence', 85)}"
-                                                rec = ManualTrader(service.connector, risk_pct=2.0).execute_order(
-                                                    symbol=target_broker_sym,
-                                                    action=target_act,
-                                                    sl_price=plan_snap.get("optimal_sl"),
-                                                    tp_ratio=chosen_tp_r,
-                                                    risk_pct=2.0,
-                                                    comment=exec_tag,
-                                                    liquidity_context=liq_snap,
-                                                    allow_sl_recalc=True,
+                                                can_open, why_block = _can_open_live_position(
+                                                    target_sym,
+                                                    target_act,
+                                                    live_pos,
+                                                    account=live_acct,
+                                                    realized_pnl_today=live_pnl,
                                                 )
-                                                if rec.get("success"):
-                                                    _TRADE_JOURNAL.record_entry_snapshot(
-                                                        position_id=int(rec["ticket"]),
-                                                        account_login=int(live_acct.get("login") or 0),
-                                                        account_mode=str(live_acct.get("mode", service.connector.active_mode)),
-                                                        currency=str(live_acct.get("currency", "USD")),
-                                                        symbol=rec["symbol"],
-                                                        action=rec["action"],
-                                                        volume=float(rec["volume"]),
-                                                        entry_price=float(rec["entry_price"]),
-                                                        executor_tag=exec_tag,
-                                                        regime=str(liq_snap.get("regime", "AUTO")),
+                                                eff_broker_sym = target_broker_sym or target_sym
+                                                claim_ok = (
+                                                    True
+                                                    if fallback_director_approve
+                                                    else _claim_cli_execution(
+                                                        service, bridge, audit_context, eff_broker_sym, target_act, cli_res
                                                     )
-                                                    append_chat_message(
-                                                        sender="Ejecución Automática 2%",
-                                                        role=f"Aprobado por {model_lbl}",
-                                                        avatar="⚡",
-                                                        msg_type="execution",
-                                                        symbol=target_sym,
-                                                        text=(
-                                                            f"⚡ [AUTO-TRADE APROBADO] Orden #{rec.get('ticket')} en {target_sym}: "
-                                                            f"{rec.get('action')} {rec.get('volume')} lotes (2%) | SL: {rec.get('sl')} | "
-                                                            f"Candado 1:2: {rec.get('target_1_to_2')} | TP ({rec.get('tp_ratio')}): {rec.get('tp')}."
-                                                        ),
-                                                        plan=rec,
+                                                )
+                                                if can_open and claim_ok:
+                                                    chosen_tp_r = cli_res.get("optimal_tp_ratio") or plan_snap.get("effective_tp_ratio")
+                                                    exec_tag = f"DirFB-{dir_score_snap}" if fallback_director_approve else f"CLI-{cli_res.get('confidence', 85)}"
+                                                    rec = ManualTrader(service.connector, risk_pct=2.0).execute_order(
+                                                        symbol=eff_broker_sym,
+                                                        action=target_act,
+                                                        sl_price=plan_snap.get("optimal_sl"),
+                                                        tp_ratio=chosen_tp_r,
+                                                        risk_pct=2.0,
+                                                        comment=exec_tag,
+                                                        liquidity_context=liq_snap,
+                                                        allow_sl_recalc=True,
                                                     )
-                                                else:
+                                                    if rec.get("success"):
+                                                        _TRADE_JOURNAL.record_entry_snapshot(
+                                                            position_id=int(rec["ticket"]),
+                                                            account_login=int(live_acct.get("login") or 0),
+                                                            account_mode=str(live_acct.get("mode", service.connector.active_mode)),
+                                                            currency=str(live_acct.get("currency", "USD")),
+                                                            symbol=rec["symbol"],
+                                                            action=rec["action"],
+                                                            volume=float(rec["volume"]),
+                                                            entry_price=float(rec["entry_price"]),
+                                                            executor_tag=exec_tag,
+                                                            regime=str(liq_snap.get("regime", "AUTO")),
+                                                        )
+                                                        append_chat_message(
+                                                            sender="Ejecución Automática 2%",
+                                                            role=f"Aprobado por {model_lbl}",
+                                                            avatar="⚡",
+                                                            msg_type="execution",
+                                                            symbol=target_sym,
+                                                            text=(
+                                                                f"⚡ [AUTO-TRADE APROBADO] Orden #{rec.get('ticket')} en {target_sym}: "
+                                                                f"{rec.get('action')} {rec.get('volume')} lotes (2%) | SL: {rec.get('sl')} | "
+                                                                f"Candado 1:2: {rec.get('target_1_to_2')} | TP ({rec.get('tp_ratio')}): {rec.get('tp')}."
+                                                            ),
+                                                            plan=rec,
+                                                        )
+                                                    else:
+                                                        append_chat_message(
+                                                            sender="Ejecución Automática 2%",
+                                                            role="Rechazo al enviar orden a MT5",
+                                                            avatar="⚠️",
+                                                            msg_type="director",
+                                                            symbol=target_sym,
+                                                            text=(
+                                                                f"⚠️ {target_sym} ({target_act}) fue APROBADO por CLI pero MT5 no ejecutó la orden: "
+                                                                f"{rec.get('error', 'Error desconocido de bróker')}."
+                                                            ),
+                                                        )
+                                                elif not can_open:
                                                     append_chat_message(
-                                                        sender="Ejecución Automática 2%",
-                                                        role="Rechazo al enviar orden a MT5",
-                                                        avatar="⚠️",
+                                                        sender="Escudo de Cartera 2%",
+                                                        role="Protección en Tiempo Real",
+                                                        avatar="🛡️",
                                                         msg_type="director",
                                                         symbol=target_sym,
-                                                        text=(
-                                                            f"⚠️ {target_sym} ({target_act}) fue APROBADO por CLI pero MT5 no ejecutó la orden: "
-                                                            f"{rec.get('error', 'Error desconocido de bróker')}."
-                                                        ),
+                                                        text=f"🛡️ {target_sym} ({target_act}) aprobado por CLI pero retenido al disparar: {why_block}",
                                                     )
-                                            elif not can_open:
-                                                append_chat_message(
-                                                    sender="Escudo de Cartera 2%",
-                                                    role="Protección en Tiempo Real",
-                                                    avatar="🛡️",
-                                                    msg_type="director",
-                                                    symbol=target_sym,
-                                                    text=f"🛡️ {target_sym} ({target_act}) aprobado por CLI pero retenido al disparar: {why_block}",
-                                                )
+                                    except Exception as exec_exc:
+                                        logging.exception("Error inesperado ejecutando orden aprobada por CLI en %s", target_sym)
+                                        append_chat_message(
+                                            sender="Ejecución Automática 2%",
+                                            role="Error Interno al Disparar",
+                                            avatar="⚠️",
+                                            msg_type="director",
+                                            symbol=target_sym,
+                                            text=f"⚠️ Error interno ejecutando {target_sym} ({target_act}): {exec_exc}",
+                                        )
 
                             dispatched = bridge.submit_trigger_audit_async(
                                 symbol=sym,
@@ -948,7 +960,7 @@ def run_live_committee_scan(service: MT5ReadService, symbols: list[str] | None =
                             "message": f"⚡ [AUTO-TRADE DIRECTOR SUPREMO] Orden #{rec.get('ticket')} abierta en {sym}: {rec.get('action')} {rec.get('volume')} lotes (2% riesgo) | SL: {rec.get('sl')} | Candado 1:2: {rec.get('target_1_to_2')}"
                         })
                 except Exception:
-                    pass
+                    logging.exception("Error en evaluación ejecutiva de %s", sym)
 
             # Limpiar DataFrames y objetos temporales de memoria antes de serializar
             opp.pop("_frames", None)
