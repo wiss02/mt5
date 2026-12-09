@@ -18,18 +18,19 @@ BRIDGE_STATUS_FILE = ROOT / "data" / "antigravity_bridge.json"
 PROFILES: Dict[str, Dict[str, Any]] = {
     "francotirador": {
         "id": "francotirador",
-        "label": "🔴 Francotirador (Máxima Precisión · Carbon + Opus)",
-        "description": "Máxima potencia multi-modelo v1.5.20 (Claude Opus 5.5 + Gemini 4 Carbon High + Neon Extra) con respaldo automático continuo.",
-        "estimated_seconds": "35 - 55 s",
+        "label": "🔴 Francotirador CFD (Claude Opus 5.5 High Coordinador + Carbon)",
+        "description": "Coordinación CFD comandada por Claude Opus 5.5 (High) en Abogado del Diablo, Director Supremo y Coordinador Estratégico CFD, con respaldo continuo a Gemini 4.",
+        "estimated_seconds": "25 - 75 s",
         "token_tier": "ALTO",
         "roles": {
-            "orchestrator": {"primary": "Orchestrator (Carbon)", "effort": "High", "provider": "google", "fallback": ["Orchestrator (Neon)", "Orchestrator (Argon)"]},
+            "cfd_coordinator": {"primary": "Claude Opus 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Claude Sonnet 5.5 (High)", "Gemini 4 Carbon (High)", "Gemini 4 Neon (High)", "Gemini 4 Hydrogen (High)"]},
+            "orchestrator": {"primary": "Claude Opus 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Orchestrator (Carbon)", "Orchestrator (Neon)", "Orchestrator (Argon)"]},
             "macro_radar": {"primary": "Gemini 4 Hydrogen", "effort": "Medium", "provider": "google", "fallback": ["Gemini 4 Hydrogen (Low)", "Gemini 4 Neon (Low)"]},
             "bull_hunter": {"primary": "Gemini 4 Neon", "effort": "High", "provider": "google", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Hydrogen (High)"]},
-            "bear_critic": {"primary": "Claude Opus 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Claude Sonnet 5.5 (High)", "Gemini 4 Carbon (Medium) [Modo Abogado del Diablo]", "Gemini 4 Neon (High) [Modo Abogado del Diablo]", "Gemini 4 Hydrogen (High) [Modo Abogado del Diablo]"]},
+            "bear_critic": {"primary": "Claude Opus 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Claude Sonnet 5.5 (High)", "Gemini 4 Carbon (High) [Modo Abogado del Diablo]", "Gemini 4 Neon (High) [Modo Abogado del Diablo]", "Gemini 4 Hydrogen (High) [Modo Abogado del Diablo]"]},
             "risk_sentinel": {"primary": "Gemini 4 Hydrogen", "effort": "High", "provider": "google", "fallback": ["Gemini 4 Hydrogen (Medium)", "Gemini 4 Neon (Medium)"]},
-            "supreme_director": {"primary": "Gemini 4 Carbon", "effort": "High", "provider": "google", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Neon (High)", "Gemini 4 Hydrogen (High)"]},
-            "quant_coach": {"primary": "Gemini 4 Neon", "effort": "High", "provider": "google", "fallback": ["Gemini 4 Carbon (Medium)", "Gemini 4 Hydrogen (High)"]},
+            "supreme_director": {"primary": "Claude Opus 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Claude Sonnet 5.5 (High)", "Gemini 4 Carbon (High)", "Gemini 4 Neon (High)", "Gemini 4 Hydrogen (High)"]},
+            "quant_coach": {"primary": "Claude Opus 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Gemini 4 Neon (High)", "Gemini 4 Carbon (Medium)", "Gemini 4 Hydrogen (High)"]},
         },
     },
     "institucional": {
@@ -39,6 +40,7 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "estimated_seconds": "18 - 35 s",
         "token_tier": "MEDIO",
         "roles": {
+            "cfd_coordinator": {"primary": "Claude Opus 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Claude Sonnet 5.5 (High)", "Gemini 4 Neon (High)", "Gemini 4 Hydrogen (High)"]},
             "orchestrator": {"primary": "Orchestrator (Argon)", "effort": "Medium", "provider": "google", "fallback": ["Orchestrator (Neon)", "Gemini 4 Neon (High)"]},
             "macro_radar": {"primary": "Gemini 4 Hydrogen", "effort": "Medium", "provider": "google", "fallback": ["Gemini 4 Hydrogen (Low)"]},
             "bull_hunter": {"primary": "Gemini 4 Neon", "effort": "Medium", "provider": "google", "fallback": ["Gemini 4 Hydrogen (High)", "Gemini 4 Hydrogen (Medium)"]},
@@ -55,6 +57,7 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "estimated_seconds": "8 - 15 s",
         "token_tier": "BAJO",
         "roles": {
+            "cfd_coordinator": {"primary": "Claude Sonnet 5.5", "effort": "High", "provider": "anthropic", "fallback": ["Gemini 4 Hydrogen (High)", "Gemini 4 Neon (Medium)"]},
             "orchestrator": {"primary": "Orchestrator (Argon)", "effort": "Medium", "provider": "google", "fallback": ["Gemini 4 Hydrogen (Medium)"]},
             "macro_radar": {"primary": "Gemini 4 Hydrogen", "effort": "Low", "provider": "google", "fallback": ["Gemini 4 Hydrogen (Medium)"]},
             "bull_hunter": {"primary": "Gemini 4 Hydrogen", "effort": "Medium", "provider": "google", "fallback": ["Gemini 4 Hydrogen (Low)"]},

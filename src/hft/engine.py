@@ -508,6 +508,24 @@ class NexusHFTEngine:
                 account_login=login,
             )
 
+            if is_gold_symbol(broker_sym):
+                from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+                from src.core.gold_l2_sensor import extract_dxy_context_from_macro_state, get_shared_gold_l2_snapshot
+
+                l2_snap = get_shared_gold_l2_snapshot(allow_network=bool(self.auto_trade))
+                dxy_ctx = extract_dxy_context_from_macro_state(self.gold_macro)
+                opus_coord = get_cfd_opus_coordinator()
+                opus_dir = opus_coord.get_active_directive(broker_sym)
+                tick = {**tick, "gold_l2": l2_snap, "dxy_context": dxy_ctx, "opus_directive": opus_dir}
+                if self.auto_trade:
+                    opus_coord.maybe_enqueue_regime_audit(
+                        symbol=broker_sym,
+                        liq=liq_map,
+                        dxy_context=dxy_ctx,
+                        l2_snapshot=l2_snap,
+                        account_mode=str(acct.get("mode") or "REAL"),
+                    )
+
             raw_exit_ctx = self._last_exit_by_login.get(login)
             exec_m5_ts = int(self._last_exec_m5_ts_by_login.get(login, 0) or 0)
             last_exit_ctx = None

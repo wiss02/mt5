@@ -307,13 +307,16 @@ class AgyCLIBridge:
         if not self.is_available() or not self._binary_path:
             return {"success": False, "error": "Binario agy.exe no encontrado en el sistema."}
 
+        mid_low = (model_id or "").lower()
+        eff_timeout = max(int(timeout_sec), 110) if ("claude-opus" in mid_low and "-high" in mid_low) else int(timeout_sec)
+
         cmd = [
             self._binary_path,
             "--agent", agent_name,
             "--model", model_id,
             "--disable-slash-commands",
             "--output-format", "json",
-            "--print-timeout", f"{timeout_sec}s",
+            "--print-timeout", f"{eff_timeout}s",
             "-p", prompt,
         ]
         t0 = time.time()
@@ -325,7 +328,7 @@ class AgyCLIBridge:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=timeout_sec + 12,
+                timeout=eff_timeout + 15,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             elapsed = round(time.time() - t0, 2)

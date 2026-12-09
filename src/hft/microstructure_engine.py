@@ -675,9 +675,10 @@ class MicroLiquidityMapper:
             pdh = float(df_h1["high"].astype(float).iloc[-28:-2].max())
             pdl = float(df_h1["low"].astype(float).iloc[-28:-2].min())
 
-        # Sesgo estructural mayor H4 (con variante cerrada h4_closed_bias sin lookahead)
+        # Sesgo estructural mayor H4 (con variante cerrada h4_closed_bias y pendiente EMA50 H4 sin lookahead)
         h4_bias = macro_bias
         h4_closed_bias = macro_bias
+        h4_ema50_slope = 0.0
         h4_swing_high = pdh
         h4_swing_low = pdl
         if df_h4 is not None and len(df_h4) >= 25:
@@ -697,6 +698,9 @@ class MicroLiquidityMapper:
                     h4_cl_idx = -1
             c_h4_cl = float(c_h4.iloc[h4_cl_idx])
             e50_h4_cl = float(ema50_h4_s.iloc[h4_cl_idx])
+            pos_h4 = (len(c_h4) + h4_cl_idx) if h4_cl_idx < 0 else h4_cl_idx
+            if pos_h4 >= 2:
+                h4_ema50_slope = round(e50_h4_cl - float(ema50_h4_s.iloc[pos_h4 - 2]), digits)
             h4_closed_bias = "BULLISH" if c_h4_cl > e50_h4_cl else ("BEARISH" if c_h4_cl < e50_h4_cl else "NEUTRAL")
             h4_swing_high = float(df_h4["high"].astype(float).iloc[-18:].max())
             h4_swing_low = float(df_h4["low"].astype(float).iloc[-18:].min())
@@ -1004,6 +1008,7 @@ class MicroLiquidityMapper:
             "h1_strong_bull": h1_strong_bull,
             "h1_strong_bear": h1_strong_bear,
             "h4_closed_bias": h4_closed_bias,
+            "h4_ema50_slope": h4_ema50_slope,
         }
 
 
@@ -1375,22 +1380,24 @@ class HFTEntryArchitect:
                 runner_potential = True
                 setup_reasons.append(f"Ruptura bajista limpia de caja 2H ({d24_lo:.2f}) con alineación H4+H1+M5 (ER15 {er15:.2f}, ADX15 {adx15:.1f}).")
 
-        # B) Barrido de Liquidez de Caja Mayor 6H (Stop-Hunt + Cierre de Desplazamiento M5)
+        # B) Barrido de Liquidez de Caja Mayor 6H (Stop-Hunt acotado <= 0.85 ATR_M5 según filtro Opus High f1)
         if chosen_action is None:
-            if sw_lo2 <= d72_lo and c_now > (d72_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
+            pen72_buy = (d72_lo - sw_lo2) / atr5
+            pen72_sell = (sw_hi2 - d72_hi) / atr5
+            if sw_lo2 <= d72_lo and pen72_buy <= 0.85 and c_now > (d72_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
                 chosen_action = "BUY"
                 setup_name = "HFT_6H_LIQUIDITY_SWEEP"
                 sl_raw = sw_lo2 - 0.25 * atr5
                 effective_tp_ratio = 2.12
                 runner_potential = False
-                setup_reasons.append(f"Barrido institucional bajo soporte 6H ({d72_lo:.2f}) y recuperación M5 alcista (RSI {rsi5:.1f}).")
-            elif sw_hi2 >= d72_hi and c_now < (d72_hi - 0.12 * atr5) and bear_bar and rsi5 >= 55.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
+                setup_reasons.append(f"Barrido institucional acotado bajo soporte 6H ({d72_lo:.2f}) y recuperación M5 alcista (RSI {rsi5:.1f}).")
+            elif sw_hi2 >= d72_hi and pen72_sell <= 0.85 and c_now < (d72_hi - 0.12 * atr5) and bear_bar and rsi5 >= 55.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
                 chosen_action = "SELL"
                 setup_name = "HFT_6H_LIQUIDITY_SWEEP"
                 sl_raw = sw_hi2 + 0.25 * atr5
                 effective_tp_ratio = 2.12
                 runner_potential = False
-                setup_reasons.append(f"Barrido institucional sobre techo 6H ({d72_hi:.2f}) y rechazo M5 bajista (RSI {rsi5:.1f}).")
+                setup_reasons.append(f"Barrido institucional acotado sobre techo 6H ({d72_hi:.2f}) y rechazo M5 bajista (RSI {rsi5:.1f}).")
 
         if not chosen_action:
             return {
@@ -1468,8 +1475,40 @@ class HFTEntryArchitect:
             digits,
         )
 
-        eff_risk_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
-        balance = _safe_float(account_summary.get("balance"), 0.0)
+        from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+        from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
+
+        user_cap_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        conf_info = compute_real_confluence_risk_pct(
+            action=chosen_action,
+            user_max_risk_pct=user_cap_pct,
+            engine_source="HFT_8020",
+            liq=liq,
+            dxy_context=tick.get("dxy_context"),
+            l2_snapshot=tick.get("gold_l2"),
+        )
+        opus_eval = get_cfd_opus_coordinator().evaluate_signal_with_opus_directive(
+            symbol=symbol,
+            action=chosen_action,
+            base_risk_pct=conf_info["allocated_risk_pct"],
+            max_cap_pct=user_cap_pct,
+            directive=tick.get("opus_directive") if "opus_directive" in tick else None,
+        )
+        if opus_eval.get("vetoed"):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "OPUS_HIGH_STRATEGIC_VETO",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": opus_eval.get("reason_es") or "Veto estratégico de Claude Opus 5.5 (High).",
+            }
+
+        eff_risk_pct = float(opus_eval["adjusted_risk_pct"])
+        raw_bal = _safe_float(account_summary.get("balance"), 0.0)
+        raw_eq = _safe_float(account_summary.get("equity"), raw_bal)
+        balance = min(raw_bal, raw_eq) if raw_eq > 0 else raw_bal
         try:
             lot_size, lot_details = self.risk_calculator.calculate_lot(
                 symbol=symbol,
@@ -1548,6 +1587,11 @@ class HFTEntryArchitect:
             "space_to_mean_r": None,
             "walkforward_m5_validated": True,
             "m5_closed_ts": m5_closed_ts,
+            "confluence_tier": conf_info["tier"],
+            "confluence_pillars": conf_info["pillars"],
+            "gold_l2_status": conf_info["l2_status"],
+            "opus_coordinator": opus_eval.get("model_label"),
+            "effective_risk_pct": eff_risk_pct,
             "price_a": round(d72_lo if is_buy else d72_hi, digits),
             "price_b": optimal_tp,
             "magnet_label": "Objetivo Estructural M5",
@@ -2068,8 +2112,40 @@ class HFTEntryArchitect:
             digits,
         )
 
-        eff_risk_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
-        balance = _safe_float(account_summary.get("balance"), 0.0)
+        from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+        from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
+
+        user_cap_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        conf_info = compute_real_confluence_risk_pct(
+            action=chosen_action,
+            user_max_risk_pct=user_cap_pct,
+            engine_source="HFT_8020",
+            liq=liq,
+            dxy_context=tick.get("dxy_context"),
+            l2_snapshot=tick.get("gold_l2"),
+        )
+        opus_eval = get_cfd_opus_coordinator().evaluate_signal_with_opus_directive(
+            symbol=symbol,
+            action=chosen_action,
+            base_risk_pct=conf_info["allocated_risk_pct"],
+            max_cap_pct=user_cap_pct,
+            directive=tick.get("opus_directive") if "opus_directive" in tick else None,
+        )
+        if opus_eval.get("vetoed"):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "OPUS_HIGH_STRATEGIC_VETO",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": opus_eval.get("reason_es") or "Veto estratégico de Claude Opus 5.5 (High).",
+            }
+
+        eff_risk_pct = float(opus_eval["adjusted_risk_pct"])
+        raw_bal = _safe_float(account_summary.get("balance"), 0.0)
+        raw_eq = _safe_float(account_summary.get("equity"), raw_bal)
+        balance = min(raw_bal, raw_eq) if raw_eq > 0 else raw_bal
         try:
             lot_size, lot_details = self.risk_calculator.calculate_lot(
                 symbol=symbol,

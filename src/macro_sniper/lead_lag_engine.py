@@ -631,7 +631,16 @@ class MacroSniperArchitect:
         sw_hi2 = _safe_float(liq.get("m5_sw_hi2"), c_now)
         d48_lo = _safe_float(liq.get("m5_lo_48"), c_now - 30.0)
         d48_hi = _safe_float(liq.get("m5_hi_48"), c_now + 30.0)
+        d72_lo = _safe_float(liq.get("m5_lo_72"), d48_lo)
+        d72_hi = _safe_float(liq.get("m5_hi_72"), d48_hi)
         box48_span = max(d48_hi - d48_lo, 1.0)
+
+        h4_closed = str(liq.get("h4_closed_bias") or liq.get("h4_bias") or "NEUTRAL").upper()
+        h4_slope = _safe_float(liq.get("h4_ema50_slope"), 0.0)
+        pen_buy = (d48_lo - sw_lo2) / atr5
+        pen_sell = (sw_hi2 - d48_hi) / atr5
+        h4_buy_ok = (h4_closed == "BULLISH") or (h4_slope >= -1.5) or (sw_lo2 <= d72_lo)
+        h4_sell_ok = (h4_closed == "BEARISH") or (h4_slope <= 1.5) or (sw_hi2 >= d72_hi)
 
         dz15 = _safe_float(lead_lag.get("dxy_z_15m"), _safe_float(lead_lag.get("dxy_z_5m"), 0.0))
         d_ema_bps = _safe_float(lead_lag.get("dxy_vs_ema20_bps"), 0.0)
@@ -643,19 +652,19 @@ class MacroSniperArchitect:
         sl_raw = 0.0
         setup_reasons: List[str] = []
 
-        if sw_lo2 <= d48_lo and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.5 and dxy_turning_down and adx15 < 30.5 and box48_span >= 2.3 * atr5:
+        if sw_lo2 <= d48_lo and pen_buy <= 0.78 and h4_buy_ok and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.5 and dxy_turning_down and adx15 < 30.5 and box48_span >= 2.3 * atr5:
             chosen_action = "BUY"
             setup_name = "MACRO_DXY_CONFIRMED_TRAP"
             sl_raw = sw_lo2 - 0.25 * atr5
             setup_reasons.append(
-                f"Trampa bajista 4H en Oro ({d48_lo:.2f}) desmentida por DXY (Z15={dz15:+.2f}σ, {d_ema_bps:+.1f} bps vs EMA20)."
+                f"Trampa 4H acotada en Oro ({d48_lo:.2f}) + H4 firme + divergencia DXY (Z15={dz15:+.2f}σ, {d_ema_bps:+.1f} bps)."
             )
-        elif sw_hi2 >= d48_hi and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.5 and dxy_turning_up and adx15 < 30.5 and box48_span >= 2.3 * atr5:
+        elif sw_hi2 >= d48_hi and pen_sell <= 0.78 and h4_sell_ok and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.5 and dxy_turning_up and adx15 < 30.5 and box48_span >= 2.3 * atr5:
             chosen_action = "SELL"
             setup_name = "MACRO_DXY_CONFIRMED_TRAP"
             sl_raw = sw_hi2 + 0.25 * atr5
             setup_reasons.append(
-                f"Trampa alcista 4H en Oro ({d48_hi:.2f}) desmentida por DXY firme (Z15={dz15:+.2f}σ, {d_ema_bps:+.1f} bps vs EMA20)."
+                f"Trampa 4H acotada en Oro ({d48_hi:.2f}) + H4 bajista + divergencia DXY (Z15={dz15:+.2f}σ, {d_ema_bps:+.1f} bps)."
             )
 
         if not chosen_action:
@@ -725,8 +734,40 @@ class MacroSniperArchitect:
             digits,
         )
 
-        eff_risk_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
-        balance = _safe_float(account_summary.get("balance"), 0.0)
+        from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+        from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
+
+        user_cap_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        conf_info = compute_real_confluence_risk_pct(
+            action=chosen_action,
+            user_max_risk_pct=user_cap_pct,
+            engine_source="MACRO_8030",
+            liq=liq,
+            dxy_context=lead_lag,
+            l2_snapshot=tick.get("gold_l2"),
+        )
+        opus_eval = get_cfd_opus_coordinator().evaluate_signal_with_opus_directive(
+            symbol=symbol,
+            action=chosen_action,
+            base_risk_pct=conf_info["allocated_risk_pct"],
+            max_cap_pct=user_cap_pct,
+            directive=tick.get("opus_directive") if "opus_directive" in tick else None,
+        )
+        if opus_eval.get("vetoed"):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "OPUS_HIGH_STRATEGIC_VETO",
+                "setup_score": 0,
+                "profile": eff_profile,
+                "error": opus_eval.get("reason_es") or "Veto estratégico de Claude Opus 5.5 (High).",
+            }
+
+        eff_risk_pct = float(opus_eval["adjusted_risk_pct"])
+        raw_bal = _safe_float(account_summary.get("balance"), 0.0)
+        raw_eq = _safe_float(account_summary.get("equity"), raw_bal)
+        balance = min(raw_bal, raw_eq) if raw_eq > 0 else raw_bal
         try:
             lot_size, lot_details = self.risk_calculator.calculate_lot(
                 symbol=symbol,
@@ -796,6 +837,11 @@ class MacroSniperArchitect:
             "divergence_state": lead_lag.get("divergence_state"),
             "walkforward_m5_validated": True,
             "m5_closed_ts": m5_closed_ts,
+            "confluence_tier": conf_info["tier"],
+            "confluence_pillars": conf_info["pillars"],
+            "gold_l2_status": conf_info["l2_status"],
+            "opus_coordinator": opus_eval.get("model_label"),
+            "effective_risk_pct": eff_risk_pct,
             "price_a": round(d48_lo if is_buy else d48_hi, digits),
             "price_b": optimal_tp,
             "magnet_label": "Objetivo Caja 4H",
@@ -1154,8 +1200,40 @@ class MacroSniperArchitect:
             digits,
         )
 
-        eff_risk_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
-        balance = _safe_float(account_summary.get("balance"), 0.0)
+        from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+        from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
+
+        user_cap_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        conf_info = compute_real_confluence_risk_pct(
+            action=chosen_action,
+            user_max_risk_pct=user_cap_pct,
+            engine_source="MACRO_8030",
+            liq=liq,
+            dxy_context=lead_lag,
+            l2_snapshot=tick.get("gold_l2"),
+        )
+        opus_eval = get_cfd_opus_coordinator().evaluate_signal_with_opus_directive(
+            symbol=symbol,
+            action=chosen_action,
+            base_risk_pct=conf_info["allocated_risk_pct"],
+            max_cap_pct=user_cap_pct,
+            directive=tick.get("opus_directive") if "opus_directive" in tick else None,
+        )
+        if opus_eval.get("vetoed"):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "OPUS_HIGH_STRATEGIC_VETO",
+                "setup_score": 0,
+                "profile": eff_profile,
+                "error": opus_eval.get("reason_es") or "Veto estratégico de Claude Opus 5.5 (High).",
+            }
+
+        eff_risk_pct = float(opus_eval["adjusted_risk_pct"])
+        raw_bal = _safe_float(account_summary.get("balance"), 0.0)
+        raw_eq = _safe_float(account_summary.get("equity"), raw_bal)
+        balance = min(raw_bal, raw_eq) if raw_eq > 0 else raw_bal
         try:
             lot_size, lot_details = self.risk_calculator.calculate_lot(
                 symbol=symbol,

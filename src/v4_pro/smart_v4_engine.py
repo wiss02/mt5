@@ -595,49 +595,63 @@ class SmartV4Architect:
         sw_hi2 = _safe_float(liq.get("m5_sw_hi2"), c_now)
         d48_lo = _safe_float(liq.get("m5_lo_48"), c_now - 30.0)
         d48_hi = _safe_float(liq.get("m5_hi_48"), c_now + 30.0)
+        d72_lo = _safe_float(liq.get("m5_lo_72"), d48_lo)
+        d72_hi = _safe_float(liq.get("m5_hi_72"), d48_hi)
         box48_span = max(d48_hi - d48_lo, 1.0)
         rpos48 = ((c_now - d48_lo) / box48_span) * 100.0
 
         h4_closed = str(liq.get("h4_closed_bias") or liq.get("h4_bias") or "NEUTRAL").upper()
+        h4_slope = _safe_float(liq.get("h4_ema50_slope"), 0.0)
         h4_bull = h4_closed == "BULLISH"
         h4_bear = h4_closed == "BEARISH"
         h1_bull = bool(liq.get("h1_strong_bull"))
         h1_bear = bool(liq.get("h1_strong_bear"))
 
+        # Filtros co-arquitectados con Claude Opus 5.5 (High) (PF 1.52 -> PF 1.76, MaxDD 8.7% -> 6.5%):
+        # f1: Penetración acotada <= 0.78 ATR_M5 (distingue caza de stops real de desplome estructural).
+        # f2: Trampa 4H solo si H4 acompaña / pendiente EMA50_H4 no viene desplomándose en contra, o si barre extremo mayor 6H.
+        # opus_veto: Bloquear si |DXY_Z15| > 1.50 empuja con violencia en contra.
+        pen_buy = (d48_lo - sw_lo2) / atr5
+        pen_sell = (sw_hi2 - d48_hi) / atr5
+        h4_trap_buy_ok = h4_bull or (h4_slope >= -1.5) or (sw_lo2 <= d72_lo)
+        h4_trap_sell_ok = h4_bear or (h4_slope <= 1.5) or (sw_hi2 >= d72_hi)
+        dxy_ctx = tick.get("dxy_context") if isinstance(tick.get("dxy_context"), dict) else {}
+        dz15_chk = _safe_float(dxy_ctx.get("dxy_z_15m"), 0.0) if dxy_ctx else 0.0
+
         action: Optional[str] = None
         setup_name = "WAIT_V4_M5_QUANTUM_TRIGGER"
         setup_desc_es = ""
-        setup_score = 91
+        setup_score = 92
         sl_raw = 0.0
         tp_ratio = 2.12
         runner_potential = False
 
-        if sw_lo2 <= d48_lo and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 46.0 and adx15 < 30.5 and k_vel >= -0.15 and box48_span >= 2.2 * atr5:
+        if sw_lo2 <= d48_lo and pen_buy <= 0.78 and h4_trap_buy_ok and dz15_chk <= 1.50 and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 46.0 and adx15 < 30.5 and k_vel >= -0.15 and box48_span >= 2.2 * atr5:
             action = "BUY"
             setup_name = "V4M_4H_TRAP_KOLMOGOROV"
             sl_raw = sw_lo2 - 0.25 * atr5
             tp_ratio = 2.12
             runner_potential = False
-            setup_desc_es = f"Trampa bajista de caja 4H ({d48_lo:.2f}) absorbida + freno Kalman ({k_vel:+.2f} $/min)"
-        elif sw_hi2 >= d48_hi and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.0 and adx15 < 30.5 and k_vel <= 0.15 and box48_span >= 2.2 * atr5:
+            setup_desc_es = f"Trampa 4H acotada ({d48_lo:.2f}, pen {pen_buy:.2f} ATR) + H4/Kalman ({k_vel:+.2f} $/min)"
+        elif sw_hi2 >= d48_hi and pen_sell <= 0.78 and h4_trap_sell_ok and dz15_chk >= -1.50 and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.0 and adx15 < 30.5 and k_vel <= 0.15 and box48_span >= 2.2 * atr5:
             action = "SELL"
             setup_name = "V4M_4H_TRAP_KOLMOGOROV"
             sl_raw = sw_hi2 + 0.25 * atr5
             tp_ratio = 2.12
             runner_potential = False
-            setup_desc_es = f"Trampa alcista de caja 4H ({d48_hi:.2f}) rechazada + freno Kalman ({k_vel:+.2f} $/min)"
+            setup_desc_es = f"Trampa 4H acotada ({d48_hi:.2f}, pen {pen_sell:.2f} ATR) + H4/Kalman ({k_vel:+.2f} $/min)"
         elif h4_bull and h1_bull and ema9_5 > ema21_5 > ema50_5 and bull_bar and sw_lo2 <= (ema21_5 + 0.15 * atr5) and c_now > ema9_5 and 30.0 <= rpos48 <= 68.0 and adx15 >= 22.5 and er15 >= 0.32 and k_vel > 0.0:
             action = "BUY"
             setup_name = "V4M_HTF_RIBBON_PULLBACK"
             sl_raw = sw_lo2 - 0.25 * atr5
-            runner_potential = hurst >= 0.54
+            runner_potential = bool(hurst >= 0.54 and adx15 >= 28.0 and er15 >= 0.38)
             tp_ratio = 2.75 if runner_potential else 2.15
             setup_desc_es = f"Pullback institucional EMA21 M5 con H4+H1 alcistas (ER15 {er15:.2f}, Hurst H={hurst:.2f})"
         elif h4_bear and h1_bear and ema9_5 < ema21_5 < ema50_5 and bear_bar and sw_hi2 >= (ema21_5 - 0.15 * atr5) and c_now < ema9_5 and 32.0 <= rpos48 <= 70.0 and adx15 >= 22.5 and er15 >= 0.32 and k_vel < 0.0:
             action = "SELL"
             setup_name = "V4M_HTF_RIBBON_PULLBACK"
             sl_raw = sw_hi2 + 0.25 * atr5
-            runner_potential = hurst >= 0.54
+            runner_potential = bool(hurst >= 0.54 and adx15 >= 28.0 and er15 >= 0.38)
             tp_ratio = 2.75 if runner_potential else 2.15
             setup_desc_es = f"Pullback institucional EMA21 M5 con H4+H1 bajistas (ER15 {er15:.2f}, Hurst H={hurst:.2f})"
 
@@ -727,16 +741,50 @@ class SmartV4Architect:
         friction_r = (spread_price + 0.07) / risk_distance
         expected_r = round(win_prob * tp_ratio - (1.0 - win_prob) * 1.0 - friction_r, 3)
 
+        from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+        from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
+
         max_user_risk = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
         hwm_throttled = hwm_drawdown_pct >= self.cfg.hwm_throttle_dd_pct
-        eff_risk, pure_kelly_pct = fractional_kelly_risk_pct(
+        kelly_risk, pure_kelly_pct = fractional_kelly_risk_pct(
             win_prob=win_prob,
             net_reward_r=max(1.5, tp_ratio - friction_r),
             max_risk_pct=max_user_risk,
             hwm_throttled=hwm_throttled,
         )
-        if eff_risk <= 0.0:
-            eff_risk = round(max_user_risk * (0.50 if hwm_throttled else 0.90), 2)
+        if kelly_risk <= 0.0:
+            kelly_risk = round(max_user_risk * (0.50 if hwm_throttled else 0.90), 2)
+
+        conf_info = compute_real_confluence_risk_pct(
+            action=action,
+            user_max_risk_pct=kelly_risk,
+            engine_source="V4_8040",
+            liq=liq,
+            kalman_vel=k_vel,
+            dxy_context=dxy_ctx if dxy_ctx else None,
+            l2_snapshot=tick.get("gold_l2"),
+            hwm_throttled=False,
+        )
+        # Si ya pasó los filtros Opus High f1 + f2 (H4/6H + barrido acotado) y no hay DXY externo conectado, mantener Kelly limpio salvo muro L2 opuesto
+        base_alloc = conf_info["allocated_risk_pct"] if (dxy_ctx or conf_info["l2_opposing_wall"]) else kelly_risk
+        opus_eval = get_cfd_opus_coordinator().evaluate_signal_with_opus_directive(
+            symbol=symbol,
+            action=action,
+            base_risk_pct=base_alloc,
+            max_cap_pct=max_user_risk,
+            directive=tick.get("opus_directive") if "opus_directive" in tick else None,
+        )
+        if opus_eval.get("vetoed"):
+            self.filter_counts["veto_coordinador_opus_high"] += 1
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "veto_coordinador_opus_high",
+                "wall_info": wall_info,
+                "math_telemetry": math_telemetry,
+                "plain_es": opus_eval.get("reason_es") or "Veto estratégico de Claude Opus 5.5 (High).",
+            }
+        eff_risk = float(opus_eval["adjusted_risk_pct"])
 
         math_telemetry.update({
             "effective_drift_fav": round(struct_drift, 4),
@@ -745,9 +793,15 @@ class SmartV4Architect:
             "friction_cost_r": round(friction_r, 3),
             "pure_kelly_pct": pure_kelly_pct,
             "allocated_risk_pct": eff_risk,
+            "confluence_tier": conf_info["tier"],
+            "confluence_pillars": conf_info["pillars"],
+            "gold_l2_status": conf_info["l2_status"],
+            "opus_coordinator": opus_eval.get("model_label"),
         })
 
-        balance = _safe_float(account.get("balance"), 0.0)
+        raw_bal = _safe_float(account.get("balance"), 0.0)
+        raw_eq = _safe_float(account.get("equity"), raw_bal)
+        balance = min(raw_bal, raw_eq) if raw_eq > 0 else raw_bal
         try:
             lot_size, lot_details = self.risk_calculator.calculate_lot(
                 symbol=symbol,

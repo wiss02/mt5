@@ -345,9 +345,26 @@ class GoldV4ProOrchestrator:
             elif exec_m5_ts > 0:
                 exit_arg = {"m5_closed_ts": exec_m5_ts}
 
+            from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+            from src.core.gold_l2_sensor import extract_dxy_context_from_macro_state, get_shared_gold_l2_snapshot
+
+            l2_snap = get_shared_gold_l2_snapshot(allow_network=bool(self.auto_trade))
+            dxy_ctx = extract_dxy_context_from_macro_state(self.macro_snapshot)
+            opus_coord = get_cfd_opus_coordinator()
+            opus_dir = opus_coord.get_active_directive(broker_sym)
+            tick_enriched = {**tick, "gold_l2": l2_snap, "dxy_context": dxy_ctx, "opus_directive": opus_dir}
+            if self.auto_trade:
+                opus_coord.maybe_enqueue_regime_audit(
+                    symbol=broker_sym,
+                    liq=liq,
+                    dxy_context=dxy_ctx,
+                    l2_snapshot=l2_snap,
+                    account_mode=str(acct.get("mode") or "REAL"),
+                )
+
             decision = self.architect.evaluate_v4_opportunity(
                 symbol=broker_sym,
-                tick=tick,
+                tick=tick_enriched,
                 orderflow=orderflow,
                 liq=liq,
                 account=acct,

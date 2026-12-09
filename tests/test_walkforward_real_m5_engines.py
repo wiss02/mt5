@@ -288,6 +288,78 @@ class WalkForwardRealM5EnginesTests(unittest.TestCase):
         self.assertFalse(verdict["approved"])
         self.assertTrue(any("Rigor Cuenta REAL FX" in r for r in verdict["veto_reasons"]), msg=verdict)
 
+    def test_opus_high_cfd_profile_coordinator_and_l2_confluence_risk(self):
+        from src.core.ai_profiles import PROFILES, cli_model_id, resolve_role_model
+        from src.core.cfd_opus_coordinator import CFDOpusHighCoordinator
+        from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
+
+        cfg = {"active_profile": "francotirador", "anthropic_quota_status": "AVAILABLE", "model_cooldowns": {}}
+        for role_k in ("cfd_coordinator", "bear_critic", "supreme_director"):
+            res_role = resolve_role_model(role_k, config=cfg)
+            self.assertEqual(cli_model_id(res_role["model"]), "claude-opus-5-5-high", msg=(role_k, res_role))
+        self.assertIn("cfd_coordinator", PROFILES["institucional"]["roles"])
+
+        # Escudo Nivel 2 XAUTUSDT: muro ballena opuesto recorta el riesgo por 0.62x; alineado con DXY + 6H sube a TIER_S <= 2.0%
+        liq = _base_m5_liq()
+        tier_s = compute_real_confluence_risk_pct(
+            action="BUY",
+            user_max_risk_pct=1.90,
+            engine_source="V4_8040",
+            liq=liq,
+            kalman_vel=0.12,
+            dxy_context={"has_dxy": True, "dxy_z_15m": -0.35, "dxy_vs_ema20_bps": -4.0},
+            l2_snapshot={"available": True, "obi_25_pct": 24.0, "micro_shift_bps": 0.15},
+        )
+        self.assertEqual(tier_s["tier"], "TIER_S_CONFLUENCE")
+        self.assertEqual(tier_s["allocated_risk_pct"], 1.90)
+
+        l2_trimmed = compute_real_confluence_risk_pct(
+            action="BUY",
+            user_max_risk_pct=1.90,
+            engine_source="V4_8040",
+            liq=dict(liq, m5_sw_lo2=3761.0, h4_closed_bias="NEUTRAL", h1_strong_bull=False),
+            kalman_vel=0.0,
+            dxy_context={"has_dxy": True, "dxy_z_15m": 0.65, "dxy_vs_ema20_bps": 8.0},
+            l2_snapshot={"available": True, "obi_25_pct": -38.0, "micro_shift_bps": -0.30},
+        )
+        self.assertTrue(l2_trimmed["l2_opposing_wall"])
+        self.assertLess(l2_trimmed["allocated_risk_pct"], 1.00)
+
+        # Coordinador Opus High: veto vinculante cuando Opus marca trampa en esa dirección
+        coord = CFDOpusHighCoordinator()
+        veto_eval = coord.evaluate_signal_with_opus_directive(
+            symbol="XAUUSD.pc",
+            action="BUY",
+            base_risk_pct=1.80,
+            max_cap_pct=2.0,
+            directive={
+                "bias": "BEARISH",
+                "regime_mode": "RANGE_TRAP",
+                "veto_buy": True,
+                "veto_sell": False,
+                "confidence": 90,
+                "risk_multiplier": 1.0,
+                "model_label": "Claude Opus 5.5 (High)",
+                "reasoning_es": "Desplome H4 activo con DXY rompiendo al alza.",
+            },
+        )
+        self.assertTrue(veto_eval["vetoed"])
+
+        # Filtro Opus f1: barrido con desplome profundo (> 0.78 ATR_M5) se descarta como ruptura estructural y NO trampa
+        arch = SmartV4Architect(risk_pct=1.8)
+        deep_crash_liq = dict(liq, m5_sw_lo2=3751.00)  # (3760 - 3751) / 5.4 = 1.67 ATR > 0.78 ATR
+        dec_crash = arch.evaluate_v4_opportunity(
+            symbol="XAUUSD.pc",
+            tick=_gold_tick_usc(3762.40),
+            orderflow={"direction": 0, "spread_usd": 0.12, "reason": "OK"},
+            liq=deep_crash_liq,
+            account=self.acct_real,
+            open_positions=[],
+            df_m1=self.df_m1,
+            risk_pct=1.8,
+        )
+        self.assertFalse(dec_crash["approved"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -529,9 +529,25 @@ class GoldMacroSniperEngine:
             elif exec_m5_ts > 0:
                 last_exit_ctx = {"m5_closed_ts": exec_m5_ts}
 
+            from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+            from src.core.gold_l2_sensor import get_shared_gold_l2_snapshot
+
+            l2_snap = get_shared_gold_l2_snapshot(allow_network=bool(self.auto_trade))
+            opus_coord = get_cfd_opus_coordinator()
+            opus_dir = opus_coord.get_active_directive(broker_sym)
+            tick_enriched = {**tick, "gold_l2": l2_snap, "opus_directive": opus_dir}
+            if self.auto_trade:
+                opus_coord.maybe_enqueue_regime_audit(
+                    symbol=broker_sym,
+                    liq=liq,
+                    dxy_context=lead_lag,
+                    l2_snapshot=l2_snap,
+                    account_mode=str(acct.get("mode") or "REAL"),
+                )
+
             plan = self.architect.design_macro_entry(
                 symbol=broker_sym,
-                tick=tick,
+                tick=tick_enriched,
                 tick_flow=flow,
                 liq=liq,
                 lead_lag=lead_lag,

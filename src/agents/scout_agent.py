@@ -423,12 +423,91 @@ class ScoutAgent:
             and abs(current_price - ema21_m5) <= 1.40 * atr_m5
         )
 
+        # Walk-Forward M15 6H Institutional Upthrust / Liquidity Sweep (validado en USOUSD.pc SOLO VENTA PF=1.71-2.12 y XAUUSD.pc PF=2.08)
+        walkforward_m15_sweep = False
+        wf_m15_bull = False
+        wf_m15_bear = False
+        wf_m15_sl_raw = 0.0
+        wf_m15_opp_lvl = 0.0
+        if len(df_m15) >= 28:
+            c15_idx = -2 if len(df_m15) >= 3 else -1
+            if "time" in df_m15.columns and tick.get("broker_time"):
+                try:
+                    t15_last = int(pd.Timestamp(df_m15["time"].iloc[-1]).timestamp()) if not isinstance(df_m15["time"].iloc[-1], (int, float)) else int(df_m15["time"].iloc[-1])
+                    if (t15_last + 900) <= int(tick["broker_time"]):
+                        c15_idx = -1
+                except Exception:
+                    pass
+            pos15 = (len(df_m15) + c15_idx) if c15_idx < 0 else c15_idx
+            pos15 = max(2, min(len(df_m15) - 1, pos15))
+            c15_cl = float(close_m15.iloc[pos15])
+            o15_cl = float(df_m15["open"].iloc[pos15])
+            h15_cl = float(high_m15.iloc[pos15])
+            l15_cl = float(low_m15.iloc[pos15])
+            rng15_cl = max(h15_cl - l15_cl, point)
+            atr15_s = ta.volatility.average_true_range(high_m15, low_m15, close_m15, window=14)
+            rsi15_s = ta.momentum.rsi(close_m15, window=14)
+            atr15_cl = max(float(atr15_s.iloc[pos15]) if not pd.isna(atr15_s.iloc[pos15]) else atr, point * 4.0)
+            rsi15_cl = float(rsi15_s.iloc[pos15]) if not pd.isna(rsi15_s.iloc[pos15]) else rsi
+            hi24_cl = float(high_m15.iloc[max(0, pos15 - 24):pos15].max())
+            lo24_cl = float(low_m15.iloc[max(0, pos15 - 24):pos15].min())
+            sw15_lo = min(l15_cl, float(low_m15.iloc[pos15 - 1]))
+            sw15_hi = max(h15_cl, float(high_m15.iloc[pos15 - 1]))
+            bull_disp15 = c15_cl > o15_cl and (c15_cl - o15_cl) >= 0.45 * rng15_cl and (h15_cl - c15_cl) <= 0.28 * rng15_cl
+            bear_disp15 = c15_cl < o15_cl and (o15_cl - c15_cl) >= 0.45 * rng15_cl and (c15_cl - l15_cl) <= 0.28 * rng15_cl
+            box24_ok = (hi24_cl - lo24_cl) >= (2.2 * atr15_cl)
+            near_m15_close = abs(current_price - c15_cl) <= (0.45 * atr15_cl)
+
+            if (not is_oil) and macro_trend == "BULLISH" and box24_ok and near_m15_close and sw15_lo <= lo24_cl and ((lo24_cl - sw15_lo) <= 0.85 * atr15_cl) and c15_cl > (lo24_cl + 0.10 * atr15_cl) and bull_disp15 and rsi15_cl <= 46.0:
+                cand_sl_d = max(1.05 * atr15_cl, min(2.2 * atr15_cl, abs(tick["ask"] - (sw15_lo - 0.25 * atr15_cl))))
+                if ((hi24_cl - tick["ask"]) / max(cand_sl_d, point)) >= 1.90:
+                    wf_m15_bull = True
+                    wf_m15_sl_raw = sw15_lo - 0.25 * atr15_cl
+                    wf_m15_opp_lvl = hi24_cl
+            elif (is_oil or macro_trend == "BEARISH") and box24_ok and near_m15_close and sw15_hi >= hi24_cl and ((sw15_hi - hi24_cl) <= 0.85 * atr15_cl) and c15_cl < (hi24_cl - 0.10 * atr15_cl) and bear_disp15 and rsi15_cl >= 54.0:
+                cand_sl_d = max(1.05 * atr15_cl, min(2.2 * atr15_cl, abs((sw15_hi + 0.25 * atr15_cl) - tick["bid"])))
+                if ((tick["bid"] - lo24_cl) / max(cand_sl_d, point)) >= 1.90:
+                    wf_m15_bear = True
+                    wf_m15_sl_raw = sw15_hi + 0.25 * atr15_cl
+                    wf_m15_opp_lvl = lo24_cl
+
+        if wf_m15_bear:
+            sell_into_train = False
+        if wf_m15_bull:
+            buy_into_knife = False
+
         # Higiene de Spread vs ATR: no proponer entradas en pares Cent cuyo spread devora > 12% del ATR M15
         if spread_atr_ratio > 0.12:
             score = 25
             signal = "HOLD"
             reasons.append(
                 f"Spread antieconómico ({spread_atr_ratio * 100:.1f}% del ATR M15 > 12% máx): descartado a favor de activos limpios como XAUUSD"
+            )
+        elif wf_m15_bear:
+            walkforward_m15_sweep = True
+            signal = "SELL"
+            score = 89
+            entry_price = tick["bid"]
+            sl_dist = max(1.05 * atr, min(2.2 * atr, abs(wf_m15_sl_raw - entry_price)))
+            sl_price = entry_price + sl_dist
+            target_1_to_2 = entry_price - (2.0 * sl_dist)
+            locked_sl_at_1_to_2 = entry_price - (1.65 * sl_dist)
+            tp_price = entry_price - (2.08 * sl_dist)
+            reasons.append(
+                f"Barrido Institucional Walk-Forward M15 de Techo 6H (Upthrust rechazado hacia {round(wf_m15_opp_lvl, digits)}, pista >= 1.90R) (+89)"
+            )
+        elif wf_m15_bull and not is_oil:
+            walkforward_m15_sweep = True
+            signal = "BUY"
+            score = 89
+            entry_price = tick["ask"]
+            sl_dist = max(1.05 * atr, min(2.2 * atr, abs(entry_price - wf_m15_sl_raw)))
+            sl_price = entry_price - sl_dist
+            target_1_to_2 = entry_price + (2.0 * sl_dist)
+            locked_sl_at_1_to_2 = entry_price + (1.65 * sl_dist)
+            tp_price = entry_price + (2.08 * sl_dist)
+            reasons.append(
+                f"Barrido Institucional Walk-Forward M15 de Soporte 6H (Stop-Hunt absorbido hacia {round(wf_m15_opp_lvl, digits)}, pista >= 1.90R) (+89)"
             )
         # === EVALUACIÓN DE COMPRA (BUY) (Desactivada para Petróleo: Petróleo es SOLO VENTA) ===
         elif not is_oil and not tactical_bear_reversal and (
@@ -722,6 +801,7 @@ class ScoutAgent:
             "ema21_whipsaws_12": ema21_whipsaws_12,
             "dist_ema21_atr": dist_ema21_atr,
             "last_6_m15_candles": last_6_m15_candles,
+            "walkforward_m15_sweep": walkforward_m15_sweep,
             "reasons": reasons,
             "tick_info": tick,
             "_frames": {"h1": df_h1, "m15": df_m15, "m5": df_m5},
