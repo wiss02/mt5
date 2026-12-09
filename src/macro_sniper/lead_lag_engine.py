@@ -661,6 +661,68 @@ class MacroSniperArchitect:
                     "error": f"Filtro Anti-Techo 6h ({range_pos:.1f}% > {max_buy_pos:.0f}%).",
                 }
 
+        # Escudo Anti-Vela Viva en Contra & Anti-Persecución en Cuenta REAL (impide comprar velas M1 desplomándose o vender pisos agotados)
+        is_real_macro = (
+            str(account_summary.get("mode", "")).upper() == "REAL"
+            or str(account_summary.get("currency", "")).upper() == "USC"
+        )
+        if req_action is None and is_real_macro:
+            atr_m1_chk = max(_safe_float(liq.get("atr_m1"), 1.6), pip_sz * 5.0)
+            ema21_m1_chk = _safe_float(liq.get("ema21_m1"), entry_price)
+            m1_open_chk = _safe_float(liq.get("m1_last_open"), 0.0)
+            m1_hi_chk = _safe_float(liq.get("m1_live_high"), 0.0)
+            m1_lo_chk = _safe_float(liq.get("m1_live_low"), 0.0)
+            if is_buy:
+                if m1_open_chk > 0 and entry_price < (m1_open_chk - 0.30 * atr_m1_chk):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Vela Viva REAL: prohibido COMPRAR mientras la vela M1 actual cae roja ({m1_open_chk:.2f} -> {entry_price:.2f}).",
+                    }
+                if m1_hi_chk > 0 and (m1_hi_chk - entry_price) >= (0.55 * atr_m1_chk):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Rechazo REAL: vela M1 rechazó techo ({m1_hi_chk:.2f} -> {entry_price:.2f}); esperando absorción.",
+                    }
+                if not str(setup_name).startswith("FOMC_") and (entry_price - ema21_m1_chk) > (1.25 * atr_m1_chk):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Punta REAL: precio sobreextendido sobre EMA21 M1 (+{(entry_price - ema21_m1_chk):.2f}); esperando pullback.",
+                    }
+            else:
+                if m1_open_chk > 0 and entry_price > (m1_open_chk + 0.30 * atr_m1_chk):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Vela Viva REAL: prohibido VENDER mientras la vela M1 actual sube verde ({m1_open_chk:.2f} -> {entry_price:.2f}).",
+                    }
+                if m1_lo_chk > 0 and (entry_price - m1_lo_chk) >= (0.55 * atr_m1_chk):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Rebote REAL: vela M1 rebotó desde suelo ({m1_lo_chk:.2f} -> {entry_price:.2f}); esperando rechazo limpio.",
+                    }
+                if not str(setup_name).startswith("FOMC_") and (ema21_m1_chk - entry_price) > (1.25 * atr_m1_chk):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Piso Extendido REAL: caída ya agotada lejos de EMA21 M1 (-{(ema21_m1_chk - entry_price):.2f}); esperando retroceso.",
+                    }
+
         # Recarga Post-Cierre Francotirador (instantánea: evita recomprar techo tras TP o re-entrar en cuchillo tras SL)
         if req_action is None and isinstance(last_exit_context, dict):
             last_act = str(last_exit_context.get("action") or "").upper()

@@ -838,6 +838,9 @@ class MicroLiquidityMapper:
             "magnet_label": magnet_label,
             "magnet_distance_pips": magnet_distance_pips,
             "price_narrative_es": narrative,
+            "m1_last_open": round(m1_last_open, digits),
+            "m1_live_high": round(float(h1_s.iloc[-1]), digits),
+            "m1_live_low": round(float(l1_s.iloc[-1]), digits),
             "m1_last_close": round(m1_last_close, digits),
             "m5_last_close": round(m5_last_close, digits),
         }
@@ -1140,22 +1143,39 @@ class HFTEntryArchitect:
         if entry_price <= 0:
             return {"success": False, "symbol": symbol, "error": "Precio de entrada inválido."}
 
-        # Filtro Anti-Piso / Anti-Techo con excepción controlada de Micro-Pullback en Ruptura Fuerte de Oro (ADX >= 26)
+        # Filtro Anti-Piso / Anti-Techo + Anti-Persecución en Cuenta REAL
         range_pos = _safe_float(liq.get("range_pos_pct"), 50.0)
         eff_adx_pre = _safe_float(liq.get("eff_adx"), 20.0)
         m5_tr_pre = str(liq.get("m5_trend", "NEUTRAL"))
         atr_m1_pre = max(_safe_float(liq.get("atr_m1")), pip_sz * 2.0)
-        near_m1_ema = abs(entry_price - _safe_float(liq.get("ema21_m1"), entry_price)) <= (1.35 * atr_m1_pre)
-        gold_trend_pullback_ok = bool(
-            is_gold_symbol(symbol)
-            and req_action is None
-            and (
-                (eff_adx_pre >= 26.0 and near_m1_ema and ((is_buy and m5_tr_pre == "BULLISH") or ((not is_buy) and m5_tr_pre == "BEARISH")))
-                or (eff_version == "v3" and setup_name in ("V3_MICRO_SQUEEZE_IGNITION", "V3_RIBBON_SURF_SCALP", "V3_M1_FVG_CONTINUATION"))
-            )
+        ema21_m1_pre = _safe_float(liq.get("ema21_m1"), entry_price)
+        is_real_hft = (
+            str(account_summary.get("mode", "")).upper() == "REAL"
+            or str(account_summary.get("currency", "")).upper() == "USC"
         )
-        if not is_buy:
+        near_m1_ema = abs(entry_price - ema21_m1_pre) <= ((0.85 if is_real_hft else 1.35) * atr_m1_pre)
+        if is_real_hft:
+            gold_trend_pullback_ok = bool(
+                is_gold_symbol(symbol)
+                and req_action is None
+                and eff_adx_pre >= 28.0
+                and near_m1_ema
+                and ((is_buy and m5_tr_pre == "BULLISH") or ((not is_buy) and m5_tr_pre == "BEARISH"))
+            )
+            min_sell_pos = 45.0 if is_oil else (22.0 if gold_trend_pullback_ok else 35.0)
+            max_buy_pos = 82.0 if gold_trend_pullback_ok else 75.0
+        else:
+            gold_trend_pullback_ok = bool(
+                is_gold_symbol(symbol)
+                and req_action is None
+                and (
+                    (eff_adx_pre >= 26.0 and near_m1_ema and ((is_buy and m5_tr_pre == "BULLISH") or ((not is_buy) and m5_tr_pre == "BEARISH")))
+                    or (eff_version == "v3" and setup_name in ("V3_MICRO_SQUEEZE_IGNITION", "V3_RIBBON_SURF_SCALP", "V3_M1_FVG_CONTINUATION"))
+                )
+            )
             min_sell_pos = 45.0 if is_oil else ((8.0 if eff_version == "v3" else 12.0) if gold_trend_pullback_ok else (22.0 if (eff_version == "v3" and setup_name == "V3_VWAP_ZSCORE_SNAPBACK") else 35.0))
+            max_buy_pos = (92.0 if eff_version == "v3" else 88.0) if gold_trend_pullback_ok else (78.0 if (eff_version == "v3" and setup_name == "V3_VWAP_ZSCORE_SNAPBACK") else 75.0)
+        if not is_buy:
             if range_pos < min_sell_pos:
                 return {
                     "success": False,
@@ -1165,7 +1185,6 @@ class HFTEntryArchitect:
                     "error": f"Filtro Anti-Piso: Prohibido VENDER en suelo de 6h ({range_pos:.1f}% < {min_sell_pos:.0f}%).",
                 }
         else:
-            max_buy_pos = (92.0 if eff_version == "v3" else 88.0) if gold_trend_pullback_ok else (78.0 if (eff_version == "v3" and setup_name == "V3_VWAP_ZSCORE_SNAPBACK") else 75.0)
             if range_pos > max_buy_pos:
                 return {
                     "success": False,
@@ -1174,6 +1193,45 @@ class HFTEntryArchitect:
                     "setup_name": setup_name,
                     "error": f"Filtro Anti-Techo: Prohibido COMPRAR en techo de 6h ({range_pos:.1f}% > {max_buy_pos:.0f}%).",
                 }
+
+        # Escudo Cuenta REAL: prohibido vender/comprar caídas o subidas agotadas lejos de EMA21 M1 (> 1.25 ATR) o con vela M1 viva en contra
+        if is_real_hft and req_action is None:
+            is_reversal_snap = setup_name in ("V3_VWAP_ZSCORE_SNAPBACK", "SWEEP_REVERSAL_IGNITION")
+            m1_open_live = _safe_float(liq.get("m1_last_open"), 0.0)
+            if not is_reversal_snap:
+                if (not is_buy) and (ema21_m1_pre - entry_price) > (1.25 * atr_m1_pre):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Persecución REAL: caída ya extendida (-{(ema21_m1_pre - entry_price):.2f} bajo EMA21 M1); esperando pullback.",
+                    }
+                if is_buy and (entry_price - ema21_m1_pre) > (1.25 * atr_m1_pre):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Persecución REAL: subida ya extendida (+{(entry_price - ema21_m1_pre):.2f} sobre EMA21 M1); esperando pullback.",
+                    }
+            if m1_open_live > 0:
+                if is_buy and entry_price < (m1_open_live - 0.35 * atr_m1_pre):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Vela Viva REAL: prohibido COMPRAR con vela M1 cayendo roja ({m1_open_live:.2f} -> {entry_price:.2f}).",
+                    }
+                if (not is_buy) and entry_price > (m1_open_live + 0.35 * atr_m1_pre):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Vela Viva REAL: prohibido VENDER con vela M1 subiendo verde ({m1_open_live:.2f} -> {entry_price:.2f}).",
+                    }
 
         atr_m1 = max(_safe_float(liq.get("atr_m1")), pip_sz * 2.0)
         atr_m5 = max(_safe_float(liq.get("atr_m5")), atr_m1 * 1.4)

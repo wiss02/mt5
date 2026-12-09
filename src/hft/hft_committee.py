@@ -133,15 +133,33 @@ class HFTCommittee:
         strat_ver = str(entry_plan.get("strategy_version") or "v1").lower()
         setup_nm = str(entry_plan.get("setup_name") or "")
         m5_trend_pre = str(liq_map.get("m5_trend", "NEUTRAL"))
-        gold_trend_cont = bool(
-            ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
-            and (
-                (eff_adx >= 26.0 and ((action == "BUY" and m5_trend_pre == "BULLISH") or (action == "SELL" and m5_trend_pre == "BEARISH")))
-                or (strat_ver == "v3" and setup_nm in ("V3_MICRO_SQUEEZE_IGNITION", "V3_RIBBON_SURF_SCALP", "V3_M1_FVG_CONTINUATION"))
-            )
+        is_real_acct_gate = (
+            str(account.get("mode", "")).upper() == "REAL"
+            or str(account.get("currency", "")).upper() == "USC"
         )
-        min_s_gate = 45.0 if is_oil else ((8.0 if strat_ver == "v3" else 12.0) if gold_trend_cont else (22.0 if (strat_ver == "v3" and setup_nm == "V3_VWAP_ZSCORE_SNAPBACK") else 35.0))
-        max_b_gate = (92.0 if strat_ver == "v3" else 88.0) if gold_trend_cont else (78.0 if (strat_ver == "v3" and setup_nm == "V3_VWAP_ZSCORE_SNAPBACK") else 75.0)
+        ema21_m1_gate = float(liq_map.get("ema21_m1") or entry_plan.get("entry_price") or 0.0)
+        atr_m1_gate = max(float(liq_map.get("atr_m1") or 1.5), 0.10)
+        ep_gate = float(entry_plan.get("entry_price") or 0.0)
+        tight_ema_pullback = abs(ep_gate - ema21_m1_gate) <= (0.85 * atr_m1_gate) if (ep_gate > 0 and ema21_m1_gate > 0) else False
+        if is_real_acct_gate:
+            gold_trend_cont = bool(
+                ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
+                and eff_adx >= 28.0
+                and tight_ema_pullback
+                and ((action == "BUY" and m5_trend_pre == "BULLISH") or (action == "SELL" and m5_trend_pre == "BEARISH"))
+            )
+            min_s_gate = 45.0 if is_oil else (22.0 if gold_trend_cont else 35.0)
+            max_b_gate = 82.0 if gold_trend_cont else 75.0
+        else:
+            gold_trend_cont = bool(
+                ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
+                and (
+                    (eff_adx >= 26.0 and ((action == "BUY" and m5_trend_pre == "BULLISH") or (action == "SELL" and m5_trend_pre == "BEARISH")))
+                    or (strat_ver == "v3" and setup_nm in ("V3_MICRO_SQUEEZE_IGNITION", "V3_RIBBON_SURF_SCALP", "V3_M1_FVG_CONTINUATION"))
+                )
+            )
+            min_s_gate = 45.0 if is_oil else ((8.0 if strat_ver == "v3" else 12.0) if gold_trend_cont else (22.0 if (strat_ver == "v3" and setup_nm == "V3_VWAP_ZSCORE_SNAPBACK") else 35.0))
+            max_b_gate = (92.0 if strat_ver == "v3" else 88.0) if gold_trend_cont else (78.0 if (strat_ver == "v3" and setup_nm == "V3_VWAP_ZSCORE_SNAPBACK") else 75.0)
         if action == "SELL" and range_pos < min_s_gate:
             veto_reasons.append(f"Anti-Piso: VENTA bloqueada en suelo del rango 6h ({range_pos:.1f}%).")
         if action == "BUY" and range_pos > max_b_gate:
