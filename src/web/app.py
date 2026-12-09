@@ -736,6 +736,13 @@ def run_live_committee_scan(service: MT5ReadService, symbols: list[str] | None =
                                     "high": opp.get("range_high_6h"),
                                     "pos_pct": opp.get("range_pos_pct"),
                                 },
+                                "range_24h_h1": {
+                                    "low": opp.get("range_low_24h"),
+                                    "high": opp.get("range_high_24h"),
+                                    "pos_pct": opp.get("range_pos_pct_24h"),
+                                },
+                                "kaufman_er_m15": opp.get("kaufman_er_m15"),
+                                "ema21_whipsaws_12": opp.get("ema21_whipsaws_12"),
                                 "ema21_m15": opp.get("ema21"),
                                 "ema50_m15": opp.get("ema50"),
                                 "dist_ema21_atr": opp.get("dist_ema21_atr"),

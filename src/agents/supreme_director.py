@@ -326,6 +326,27 @@ class SupremeDirector:
                             veto_reasons.append(msg_w)
                             break
 
+        # Filtro Matemático v4+ de Eficiencia de Camino (Kaufman ER + Latigazos EMA21) para bloquear serruchos sin tendencia
+        if "kaufman_er_m15" in market_scan and market_scan.get("kaufman_er_m15") is not None:
+            er_m15 = float(market_scan.get("kaufman_er_m15") or 0.0)
+            whip_12 = int(market_scan.get("ema21_whipsaws_12") or 0)
+            rp_chk = float(range_pos if range_pos is not None else 50.0)
+            sweep_present = str(market_scan.get("liquidity_sweep") or "NONE") != "NONE"
+            if er_m15 < 0.18 and (adx_val < 20.0 or whip_12 >= 4) and (18.0 < rp_chk < 82.0 or not sweep_present):
+                msg_er = (
+                    f"Filtro Matemático v4+ Anti-Serrucho: {resolved_sym} sin eficiencia direccional "
+                    f"(ER={er_m15 * 100:.0f}% < 18%, {whip_12} cruces EMA21, ADX {adx_val:.1f}). "
+                    f"Mercado en licuadora lateral; bloqueado antes de consumir cuota IA."
+                )
+                checklist.append({"filter": "Matemática v4+: Eficiencia de Camino (ER)", "passed": False, "detail": msg_er})
+                veto_reasons.append(msg_er)
+            else:
+                checklist.append({
+                    "filter": "Matemática v4+: Eficiencia de Camino (ER)",
+                    "passed": True,
+                    "detail": f"Eficiencia direccional M15 válida (ER={er_m15 * 100:.0f}%, cruces EMA21={whip_12}).",
+                })
+
         if regime == "RANGO_LATERAL" and adx_val < 18.0 and accel_ratio < 0.75:
             msg_reg = f"Skill smc-liquidity-lens: Régimen RANGO_LATERAL (ADX {adx_val} < 18.0) con baja aceleración ({accel_ratio}x ATR). Evitando trampa lateral."
             checklist.append({"filter": "Skill: smc-liquidity-lens (Régimen & Liquidez)", "passed": False, "detail": msg_reg})

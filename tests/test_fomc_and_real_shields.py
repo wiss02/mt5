@@ -353,6 +353,134 @@ class FomcEventReactorAndRealShieldsTests(unittest.TestCase):
         dt_1430_ny = datetime(2026, 12, 8, 19, 30, tzinfo=timezone.utc)
         self.assertFalse(TradeManager._is_pre_ny_rollover_harvest_window("GBPUSD.pc", None, now_utc=dt_1430_ny))
 
+    def test_global_mt5_cross_bot_discipline_blocks_post_tp_roof_post_sl_and_2_loss_streak(self):
+        from src.agents.risk_guardian import global_mt5_cross_bot_discipline_veto
+
+        # 1) Otro bot cobró TP en 3781.22 hace 10s -> bloquea que cualquier otro bot compre arriba en 3781.10
+        veto_tp = global_mt5_cross_bot_discipline_veto(
+            "XAUUSD.pc",
+            "BUY",
+            3781.10,
+            account_currency="USC",
+            closed_episodes=[
+                {"position_id": 1, "action": "BUY", "open_price": 3772.69, "close_price": 3781.22, "age_sec": 10.0, "outcome": "WIN", "close_ts": 100}
+            ],
+        )
+        self.assertIsNotNone(veto_tp)
+        self.assertIn("Disciplina Global Post-TP", veto_tp)
+
+        # Pero si ya hizo un pullback real debajo de 3778.0 -> PERMITIDO
+        ok_pb = global_mt5_cross_bot_discipline_veto(
+            "XAUUSD.pc",
+            "BUY",
+            3777.50,
+            account_currency="USC",
+            closed_episodes=[
+                {"position_id": 1, "action": "BUY", "open_price": 3772.69, "close_price": 3781.22, "age_sec": 120.0, "outcome": "WIN", "close_ts": 100}
+            ],
+        )
+        self.assertIsNone(ok_pb)
+
+        # 2) 2 Stop Loss seguidos en BUY -> Freno Global Anti-Racha de 30m para TODOS los bots
+        veto_streak = global_mt5_cross_bot_discipline_veto(
+            "XAUUSD.pc",
+            "BUY",
+            3770.0,
+            account_currency="USC",
+            closed_episodes=[
+                {"position_id": 2, "action": "BUY", "open_price": 3775.0, "close_price": 3770.0, "age_sec": 900.0, "outcome": "LOSS", "close_ts": 200},
+                {"position_id": 3, "action": "BUY", "open_price": 3772.0, "close_price": 3767.0, "age_sec": 400.0, "outcome": "LOSS", "close_ts": 700},
+            ],
+        )
+        self.assertIsNotNone(veto_streak)
+        self.assertIn("Freno Global Anti-Racha", veto_streak)
+
+    def test_cli_bridge_real_requires_86_conviction_and_enforces_claude_medium_pullback_veto(self):
+        from unittest.mock import patch
+        from src.core.agy_bridge import AgyCLIBridge
+
+        bridge = AgyCLIBridge()
+        # Caso A: En REAL, convicción 82% raspando -> VETO automático (< 86%)
+        with patch.object(
+            bridge,
+            "invoke_with_fallback",
+            side_effect=[
+                {"success": True, "text": '{"trap_detected": false, "severity": "LOW", "critique": "Limpio"}', "model_label": "Claude Opus 5.5", "tokens": 50, "elapsed_sec": 2.0},
+                {"success": True, "text": '{"verdict": "APPROVE", "confidence": 82, "optimal_tp_ratio": 2.05, "reasoning": "Pasó raspando", "risk_warning": "N/A"}', "model_label": "Gemini 4", "tokens": 50, "elapsed_sec": 2.0},
+            ],
+        ), patch.object(bridge, "_record_audit"):
+            res_low_conf = bridge.audit_trade_trigger("GBPUSD", "BUY", {"account_mode": "REAL"})
+        self.assertEqual(res_low_conf["verdict"], "VETO")
+        self.assertIn("86%", res_low_conf["reasoning"])
+
+        # Caso B: Claude marca MEDIUM advirtiendo "conviene vender un retroceso... antes que entrar en el piso" -> VETO aunque Gemini ponga 87%
+        with patch.object(
+            bridge,
+            "invoke_with_fallback",
+            side_effect=[
+                {
+                    "success": True,
+                    "text": '{"trap_detected": false, "severity": "MEDIUM", "critique": "PDL a 0.81R, conviene vender un retroceso hacia 1.08510 antes que entrar en el piso"}',
+                    "model_label": "Claude Opus 5.5",
+                    "tokens": 60,
+                    "elapsed_sec": 2.0,
+                },
+                {
+                    "success": True,
+                    "text": '{"verdict": "APPROVE", "confidence": 87, "optimal_tp_ratio": 2.08, "reasoning": "Intento aprobar", "risk_warning": "PDL"}',
+                    "model_label": "Gemini 4",
+                    "tokens": 60,
+                    "elapsed_sec": 2.0,
+                },
+            ],
+        ), patch.object(bridge, "_record_audit"):
+            res_bear_veto = bridge.audit_trade_trigger("EURUSD", "SELL", {"account_mode": "REAL"})
+        self.assertEqual(res_bear_veto["verdict"], "VETO")
+        self.assertIn("BearCritic", res_bear_veto["reasoning"])
+
+    def test_director_v4_kaufman_efficiency_vetoes_whipsaw_chop(self):
+        director = SupremeDirector(auto_execute=False)
+        market_scan = {
+            "symbol": "XAUUSD",
+            "broker_symbol": "XAUUSD.pc",
+            "status": "SCANNED",
+            "signal": "BUY",
+            "score": 88,
+            "current_price": 3775.0,
+            "ema_respect": True,
+            "acceleration_ratio": 0.55,
+            "range_pos_pct": 50.0,
+            "range_pos_pct_24h": 50.0,
+            "dist_ema21_atr": 0.10,
+            "kaufman_er_m15": 0.08,      # 8% eficiencia = pura licuadora lateral
+            "ema21_whipsaws_12": 6,      # 6 latigazos cruzando EMA21 en 12 velas
+            "liquidity_sweep": "NONE",
+            "skill_heatmap": {"regime": "TRANSICION", "adx": 14.5},
+        }
+        entry_plan = {
+            "success": True,
+            "symbol": "XAUUSD.pc",
+            "action": "BUY",
+            "entry_price": 3775.0,
+            "optimal_sl": 3770.0,
+            "optimal_tp": 3785.5,
+            "recommended_lot": 0.10,
+        }
+        res = director.audit_dossier(
+            connector=None,
+            symbol="XAUUSD",
+            account=self.acct_usc,
+            open_positions=[],
+            market_scan=market_scan,
+            macro_snap={"news": {"status": "CLEAR"}, "macro_score_for_gold": 10},
+            entry_plan=entry_plan,
+            debate_res={"verdict": "BUY", "consensus_score": 85, "risk_approved": True},
+            execute_if_approved=False,
+            persist_immediately=False,
+        )
+        self.assertFalse(res["approved"])
+        self.assertIn("Anti-Serrucho", " | ".join(res["veto_reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()

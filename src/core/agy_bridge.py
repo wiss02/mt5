@@ -537,12 +537,12 @@ class AgyCLIBridge:
         # Paso 2 (Siempre Activo): Director Supremo (CIO) + Arquitecto SL/TP emite el veredicto final vinculante
         # evaluando tanto el dossier vivo como la crítica de BearCritic (nunca vetar a ciegas sin juicio del CIO)
         director_prompt = (
-            f"ACTÚA COMO DIRECTOR SUPREMO (CIO) Y ARQUITECTO SL/TP DE NEXUS MT5 (CRITERIO EJECUTIVO ESTILO OPUS).\n"
-            f"Audita esta oportunidad en {sym_u} ({act_u}) y decide con determinación si APRUEBAS o VETAS la entrada al 2.0% con Candado 1:2.\n"
-            f"REGLAS CRÍTICAS DE RENTABILIDAD Y DECISIÓN:\n"
-            f"- VETA de inmediato si intentan VENDER tras velas M15 alcistas consecutivas sin rechazo confirmado en M15/M5 o con precio sobre EMA50 M15 subiendo (Short Squeeze), o COMPRAR cayendo bajo EMA50 M15 sin suelo, o si BearCritic probó una trampa fatal real (severity='HIGH').\n"
-            f"- NO sufras parálisis por análisis: cuando la tendencia H1, EMAs y estructura acompañan sin trampa fatal (severity != 'HIGH'), APRUEBA la operación calibrando el TP y asigna una `confidence` decidida entre 80 y 92 (80–84 si hay fricción manejable cobrando en 2.0–2.12R; 85–92 si la pista está limpia). Reserva confidence < 74 solo para VETO.\n"
-            f"- Calibra `optimal_tp_ratio` (CERO parciales): usa 2.0–2.12 en mercado normal (ADX < 28) o fricción intermedia para cobrar el 1:2 entero en efectivo; usa 2.8–3.2 SOLO cuando ADX >= 28 con pista limpia para activar el Runner M5.\n"
+            f"ACTÚA COMO DIRECTOR SUPREMO (CIO) Y ARQUITECTO SL/TP DE NEXUS MT5 (CRITERIO FRANCOTIRADOR DE ALTA CERTEZA >= 86%).\n"
+            f"Audita esta oportunidad en {sym_u} ({act_u}) y decide con máximo rigor si APRUEBAS o VETAS la entrada al 2.0% con Candado 1:2.\n"
+            f"REGLAS CRÍTICAS DE RENTABILIDAD Y CERTEZA:\n"
+            f"- VETA de inmediato si intentan VENDER tras velas M15 alcistas consecutivas sin rechazo confirmado o sobre EMA50 M15 subiendo (Short Squeeze), COMPRAR cayendo bajo EMA50 M15 sin suelo, entrar tarde en el piso/techo tras 4+ velas seguidas, o si BearCritic demostró falta de pullback o muro (PDL/PDH/Asia) cercano antes de 1.3R (severity 'HIGH' o 'MEDIUM').\n"
+            f"- Criterio Francotirador: SOLO APRUEBA (con `confidence` >= 86) cuando la entrada está en zona óptima (Precio A / pullback real a EMA 9/21 o FVG) con pista limpia hasta el 1:2. Si conviene esperar un retroceso mejor o hay fricción seria, emite VETO (`confidence` < 80).\n"
+            f"- Calibra `optimal_tp_ratio` (CERO parciales): usa 2.0–2.12 en mercado normal (ADX < 28) para cobrar el 1:2 entero en efectivo; usa 2.8–3.2 SOLO cuando ADX >= 28 con pista limpia para activar el Runner M5.\n"
             f"- Oro (XAUUSD) NO tiene prohibición por noticias; Petróleo es SOLO VENTA; máx 2 posiciones USD misma dirección.\n"
             f"DOSSIER EN VIVO:\n{compact_json}\n"
             + (f"\nINFORME ADVERSARIAL DE BEARCRITIC:\n{bear_summary}\n" if bear_summary else "")
@@ -595,19 +595,46 @@ class AgyCLIBridge:
         ).strip()
         risk_warn = str(parsed.get("risk_warning") or parsed.get("warning") or "Controlar SL estructural y Candado 1:2.").strip()
 
-        # Candado Adversarial Determinista: respetar el juicio del Director salvo convicción débil (< 74%)
-        # o trampa fatal HIGH donde ni siquiera alcance 85% de convicción tras calibrar TP
+        # Candado Adversarial Determinista de Alta Certeza:
+        # 1) Si BearCritic (Claude) marca HIGH, o marca MEDIUM advirtiendo falta de pullback / entrada en piso-techo / muro cercano -> VETO obligatorio.
+        # 2) En cuenta REAL exige convicción >= 86% (>= 82% en DEMO; 74% cuando no se especifica account_mode en mocks).
         bear_trap = bool(parsed_bear.get("trap_detected"))
         bear_sev = str(parsed_bear.get("severity") or "").upper()
-        if verdict == "APPROVE" and bear_trap and bear_sev == "HIGH" and conf < 85:
+        bear_crit_low = str(parsed_bear.get("critique") or "").lower()
+        acct_mode_u = str((dossier or {}).get("account_mode") or "").upper()
+        min_conf_req = 86 if acct_mode_u == "REAL" else (82 if acct_mode_u == "DEMO" else 74)
+
+        pullback_or_wall_warn = any(
+            kw in bear_crit_low
+            for kw in (
+                "esperar retroceso",
+                "esperar un retroceso",
+                "conviene vender un retroceso",
+                "conviene comprar un retroceso",
+                "conviene esperar",
+                "entrar en el piso",
+                "entrar en el techo",
+                "0.8r",
+                "0.81r",
+                "0.9r",
+                "antes de 1.0r",
+            )
+        )
+
+        if verdict == "APPROVE" and bear_sev == "HIGH" and (bear_trap or acct_mode_u in ("REAL", "DEMO")):
             verdict = "VETO"
             reasoning = (
-                f"[Veto Adversarial de Seguridad] BearCritic detectó trampa de severidad ALTA y la convicción ({conf}% < 85%) "
-                f"no justifica asumir el riesgo. {reasoning}"
+                f"[Veto Adversarial Duro BearCritic] Claude detectó trampa/riesgo de severidad ALTA. {reasoning}"
             )
-        elif verdict == "APPROVE" and conf < 74:
+        elif verdict == "APPROVE" and bear_sev == "MEDIUM" and (bear_trap or pullback_or_wall_warn) and conf < 90:
             verdict = "VETO"
-            reasoning = f"[Filtro de Calidad Francotirador] Convicción insuficiente ({conf}% < 74% mínimo requerido). {reasoning}"
+            reasoning = (
+                f"[Veto Adversarial BearCritic (Pullback/Muro)] Claude advirtió fricción estructural MEDIA "
+                f"(esperar retroceso o muro cercano) y la convicción ({conf}%) no supera el umbral excepcional. {reasoning}"
+            )
+        elif verdict == "APPROVE" and conf < min_conf_req:
+            verdict = "VETO"
+            reasoning = f"[Filtro de Certeza Francotirador] Convicción insuficiente ({conf}% < {min_conf_req}% mínimo requerido). {reasoning}"
 
         models_used = f"{bear_model} → {dir_res.get('model_label')}" if bear_model else str(dir_res.get("model_label"))
 

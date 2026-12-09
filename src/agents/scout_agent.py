@@ -226,13 +226,30 @@ class ScoutAgent:
         low_m15 = df_m15["low"]
 
         ema9 = float(ta.trend.ema_indicator(close_m15, window=9).iloc[-1])
-        ema21 = float(ta.trend.ema_indicator(close_m15, window=21).iloc[-1])
+        ema21_series = ta.trend.ema_indicator(close_m15, window=21)
+        ema21 = float(ema21_series.iloc[-1])
         ema50 = float(ta.trend.ema_indicator(close_m15, window=50).iloc[-1])
         rsi = float(ta.momentum.rsi(close_m15, window=14).iloc[-1])
         macd_line = float(ta.trend.macd(close_m15).iloc[-1])
         macd_signal = float(ta.trend.macd_signal(close_m15).iloc[-1])
         macd_diff = float(ta.trend.macd_diff(close_m15).iloc[-1])
         atr = float(ta.volatility.average_true_range(high_m15, low_m15, close_m15, window=14).iloc[-1])
+
+        # Métrica Matemática v4+ en M15: Eficiencia de Camino de Kaufman (ER) + Conteo de Latigazos sobre EMA21
+        er_win = min(10, len(close_m15) - 1)
+        if er_win >= 4:
+            c_tail = close_m15.iloc[-(er_win + 1):].astype(float)
+            net_disp_m15 = abs(float(c_tail.iloc[-1]) - float(c_tail.iloc[0]))
+            tot_path_m15 = float(c_tail.diff().abs().sum())
+            kaufman_er_m15 = round(net_disp_m15 / tot_path_m15, 3) if tot_path_m15 > 0 else 0.35
+        else:
+            kaufman_er_m15 = 0.35
+        whip_win = min(12, len(close_m15) - 1)
+        if whip_win >= 4:
+            above_e21 = close_m15.iloc[-(whip_win + 1):].astype(float) > ema21_series.iloc[-(whip_win + 1):].astype(float)
+            ema21_whipsaws_12 = int((above_e21 != above_e21.shift(1)).iloc[1:].sum())
+        else:
+            ema21_whipsaws_12 = 0
 
         swing_low_m15 = float(low_m15.iloc[-12:].min())
         swing_high_m15 = float(high_m15.iloc[-12:].max())
@@ -701,6 +718,8 @@ class ScoutAgent:
             "range_low_24h": round(range_low_24h, digits),
             "range_high_24h": round(range_high_24h, digits),
             "range_pos_pct_24h": range_pos_pct_24h,
+            "kaufman_er_m15": kaufman_er_m15,
+            "ema21_whipsaws_12": ema21_whipsaws_12,
             "dist_ema21_atr": dist_ema21_atr,
             "last_6_m15_candles": last_6_m15_candles,
             "reasons": reasons,

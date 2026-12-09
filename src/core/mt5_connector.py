@@ -472,6 +472,7 @@ class MT5Connector:
         """
         from src.agents.risk_guardian import (
             RiskGuardian,
+            global_mt5_cross_bot_discipline_veto,
             gold_or_duplicate_symbol_veto,
             non_gold_capacity_veto,
             usd_correlation_veto,
@@ -532,16 +533,28 @@ class MT5Connector:
                         return {"success": False, "error": correlation_veto}
                 tick = mt5.symbol_info_tick(symbol)
                 live_ref_px = (float(tick.ask) if is_buy else float(tick.bid)) if tick else 0.0
+                is_v4_l2 = str(comment or "").upper().startswith("V4P-L2")
                 dup_veto = gold_or_duplicate_symbol_veto(
                     symbol,
                     action,
                     pos_dicts,
                     current_price=live_ref_px,
                     caller_magic=magic,
-                    allow_same_magic_layer2=str(comment or "").upper().startswith("V4P-L2"),
+                    allow_same_magic_layer2=is_v4_l2,
                 )
                 if dup_veto:
                     return {"success": False, "error": dup_veto}
+                if getattr(account, "login", None) == getattr(mt5.account_info(), "login", object()):
+                    disc_veto = global_mt5_cross_bot_discipline_veto(
+                        symbol,
+                        action,
+                        live_ref_px,
+                        broker_anchor_ts=int(getattr(tick, "time", 0) or 0) if tick else None,
+                        account_currency=str(getattr(account, "currency", "USD") or "USD"),
+                        allow_layer2_freeroll=is_v4_l2,
+                    )
+                    if disc_veto:
+                        return {"success": False, "error": disc_veto}
                 if not tick or not all(math.isfinite(value) and value > 0 for value in (tick.bid, tick.ask)) or tick.bid > tick.ask:
                     return {"success": False, "error": f"No se pudo obtener tick de {symbol}"}
                 now = datetime.now(timezone.utc)

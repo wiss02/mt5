@@ -187,6 +187,167 @@ def is_position_risk_free(pos: Dict[str, Any]) -> bool:
     return False
 
 
+def global_mt5_cross_bot_discipline_veto(
+    symbol: str,
+    action: str,
+    entry_price: float,
+    *,
+    broker_anchor_ts: int | None = None,
+    account_currency: str = "USD",
+    closed_episodes: list[Dict[str, Any]] | None = None,
+    allow_layer2_freeroll: bool = False,
+) -> str | None:
+    """
+    Memoria y Freno Global Compartido entre TODOS los bots (8000, 8020, 8030 y 8040) leyendo directo de MT5:
+    1. Post-TP Global (12m): Si cualquier bot acaba de cobrar ganancia en ese activo y dirección, ningún otro
+       bot puede recomprar el mismo techo ni revender el mismo piso sin un retroceso real.
+    2. Post-SL Inmediato (5m): Si cualquier bot acaba de tocar Stop Loss en ese activo y dirección, todos los
+       bots respetan 5m de enfriamiento para no turnarse atrapando el mismo cuchillo.
+    3. Freno Anti-Racha (30m): Si las últimas 2 operaciones cerradas (de cualquier bot) en los últimos 45m en
+       ese activo fueron 2 Stop Loss seguidos en la misma dirección, frena 30m esa dirección en toda la mesa.
+    """
+    if allow_layer2_freeroll:
+        return None
+    req_is_buy = str(action if action is not None else "").upper() in ("BUY", "COMPRA", "0")
+    req_dir = "BUY" if req_is_buy else "SELL"
+    clean_sym = RiskGuardian._clean_base_symbol(symbol)
+    if not clean_sym or entry_price <= 0:
+        return None
+
+    is_usc = str(account_currency or "").upper() == "USC"
+    be_eps = 12.0 if is_usc else 1.5
+
+    episodes: list[Dict[str, Any]] = []
+    if closed_episodes is not None:
+        episodes = list(closed_episodes)
+    else:
+        try:
+            import MetaTrader5 as mt5
+            from datetime import datetime, timedelta
+
+            # Solo consultar historial real si MT5 está genuinamente inicializado y conectado (no en mocks unitarios)
+            t_info = mt5.terminal_info()
+            a_info = mt5.account_info()
+            if not t_info or not getattr(t_info, "connected", False) or not a_info or not isinstance(getattr(a_info, "login", None), int):
+                return None
+
+            now_local = datetime.now()
+            deals = mt5.history_deals_get(now_local - timedelta(hours=14), now_local + timedelta(hours=14))
+            if not deals:
+                return None
+
+            by_pos: Dict[int, list[Any]] = {}
+            max_deal_ts = 0
+            for d in deals:
+                pid = int(getattr(d, "position_id", 0) or 0)
+                if pid <= 0:
+                    continue
+                d_sym = RiskGuardian._clean_base_symbol(str(getattr(d, "symbol", "") or ""))
+                if d_sym != clean_sym:
+                    continue
+                dt_i = int(getattr(d, "time", 0) or 0)
+                if dt_i > max_deal_ts:
+                    max_deal_ts = dt_i
+                by_pos.setdefault(pid, []).append(d)
+
+            if not by_pos:
+                return None
+
+            ref_ts = int(broker_anchor_ts or max_deal_ts)
+            for pid, p_deals in by_pos.items():
+                p_sorted = sorted(p_deals, key=lambda x: getattr(x, "time", 0))
+                ins = [x for x in p_sorted if getattr(x, "entry", -1) == 0]
+                outs = [x for x in p_sorted if getattr(x, "entry", 0) != 0]
+                if not ins or not outs:
+                    continue
+                d_in = ins[0]
+                d_out = outs[-1]
+                net_pnl = sum(
+                    float(getattr(x, "profit", 0.0) or 0.0)
+                    + float(getattr(x, "swap", 0.0) or 0.0)
+                    + float(getattr(x, "commission", 0.0) or 0.0)
+                    for x in p_sorted
+                )
+                out_ts = int(getattr(d_out, "time", 0) or 0)
+                age_sec = max(0.0, float(ref_ts - out_ts)) if ref_ts >= out_ts else 0.0
+                outcome = "WIN" if net_pnl > be_eps else ("LOSS" if net_pnl < -be_eps else "BREAKEVEN")
+                episodes.append({
+                    "position_id": pid,
+                    "action": "BUY" if int(getattr(d_in, "type", 0)) == 0 else "SELL",
+                    "open_price": float(getattr(d_in, "price", 0.0) or 0.0),
+                    "close_price": float(getattr(d_out, "price", 0.0) or 0.0),
+                    "age_sec": age_sec,
+                    "outcome": outcome,
+                    "close_ts": out_ts,
+                })
+            episodes.sort(key=lambda e: e.get("close_ts", 0))
+        except Exception:
+            return None
+
+    if not episodes:
+        return None
+
+    # Filtrar episodios recientes (últimos 45 min = 2700s)
+    recent_45m = [e for e in episodes if float(e.get("age_sec", 99999.0)) <= 2700.0]
+    if not recent_45m:
+        return None
+
+    last_ep = recent_45m[-1]
+    last_age = float(last_ep.get("age_sec", 99999.0))
+    last_dir = str(last_ep.get("action") or "").upper()
+    last_out = str(last_ep.get("outcome") or "").upper()
+    last_close = float(last_ep.get("close_price") or 0.0)
+    last_open = float(last_ep.get("open_price") or last_close)
+
+    # 1) Freno Anti-Racha: 2 Stop Loss seguidos en la misma dirección en los últimos 45m -> pausa global 30m (1800s)
+    if len(recent_45m) >= 2:
+        ep_a, ep_b = recent_45m[-2], recent_45m[-1]
+        if (
+            ep_a.get("outcome") == "LOSS"
+            and ep_b.get("outcome") == "LOSS"
+            and ep_a.get("action") == req_dir
+            and ep_b.get("action") == req_dir
+            and float(ep_b.get("age_sec", 99999.0)) < 1800.0
+        ):
+            rem_m = int((1800.0 - float(ep_b["age_sec"])) // 60) + 1
+            return (
+                f"Freno Global Anti-Racha MT5: 2 Stop Loss seguidos en {clean_sym} {req_dir}; "
+                f"enfriamiento coordinado activo ({rem_m}m restantes) para proteger la cuenta."
+            )
+
+    # 2) Enfriamiento Global Post-SL Inmediato (5 min = 300s)
+    if last_out == "LOSS" and last_dir == req_dir and last_age < 300.0:
+        return (
+            f"Disciplina Global Post-SL: otro motor tocó Stop Loss en {clean_sym} {req_dir} hace {int(last_age)}s; "
+            f"pausa compartida activa ({int(300.0 - last_age)}s restantes)."
+        )
+
+    # 3) Escudo Global Post-TP Anti-Punta (12 min = 720s): ningún bot compra el techo que otro acaba de cobrar
+    if last_out == "WIN" and last_dir == req_dir and last_age < 720.0 and last_close > 0:
+        move_span = abs(last_close - last_open)
+        if is_gold_vip_symbol(clean_sym):
+            min_pb = max(1.50, 0.30 * move_span)
+        elif "JPY" in clean_sym:
+            min_pb = max(0.06, 0.30 * move_span)
+        elif "BTC" in clean_sym:
+            min_pb = max(120.0, 0.30 * move_span)
+        else:
+            min_pb = max(0.0006, 0.30 * move_span)
+
+        if req_is_buy and entry_price >= (last_close - min_pb):
+            return (
+                f"Disciplina Global Post-TP: ganancia cobrada recientemente en {last_close} hace {int(last_age)}s; "
+                f"prohibido que cualquier bot recompre el techo sin pullback real (<= {round(last_close - min_pb, 5)})."
+            )
+        if (not req_is_buy) and entry_price <= (last_close + min_pb):
+            return (
+                f"Disciplina Global Post-TP: ganancia cobrada recientemente en {last_close} hace {int(last_age)}s; "
+                f"prohibido que cualquier bot revenda el piso sin rebote real (>= {round(last_close + min_pb, 5)})."
+            )
+
+    return None
+
+
 class RiskGuardian:
     def __init__(
         self,
