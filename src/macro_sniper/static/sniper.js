@@ -57,6 +57,8 @@
     addLine(lv.optimal_sl, "#ef4444", "dash");
     addLine(lv.target_1_to_2, "#fbbf24", "dot");
     addLine(lv.optimal_tp, "#10b981", "dash");
+    addLine(lv.pre_news_high, "#f59e0b", "dot");
+    addLine(lv.pre_news_low, "#38bdf8", "dot");
 
     Plotly.react(
       el,
@@ -168,6 +170,24 @@
     $("m-magnet").textContent = `Imán: ${micro.magnet_label || "—"}`;
 
     $("narrative-bar").textContent = `🎯 ${ll.narrative_es || "Esperando datos en vivo de XAUUSD + Canasta DXY + Tasas…"}`;
+
+    const ev = st.event_context || {};
+    if ($("ev-title")) {
+      $("ev-title").textContent = ev.event_title ? `${ev.event_title}` : "Calendario Macro en Vigilancia";
+      $("ev-phase").textContent = ev.phase_label_es || "Sin choque macro inmediato";
+      $("ev-badge").className = `badge me-2 ${ev.active ? "bg-danger text-white" : "bg-warning text-dark"}`;
+      $("ev-badge").textContent = ev.active ? `ACTIVO · ${ev.phase || "EVENTO"}` : "MODO EVENTO FOMC / CPI";
+      const bx = ev.box;
+      $("ev-box").textContent = bx ? `[${bx.low} – ${bx.high}]` : "Se traza T-15m";
+      const spOk = ev.spread_ok !== false;
+      $("ev-spread").textContent = ev.spread_pips !== undefined ? `${Number(ev.spread_pips).toFixed(2)}p (${spOk ? "OK" : "BLOQUEADO"})` : "—";
+      $("ev-spread").className = spOk ? "text-emerald" : "text-danger";
+      const sig = ev.signal || {};
+      $("ev-trigger").textContent = sig.approved
+        ? `${sig.action} · ${sig.setup_name} (${sig.certainty_score}%)`
+        : (ev.active ? "Esperando confirmación >= 88%" : "En guardia");
+      $("ev-trigger").className = sig.approved ? "text-emerald" : "text-info";
+    }
 
     if (st.profile && document.activeElement !== $("profile-select")) {
       $("profile-select").value = st.profile;

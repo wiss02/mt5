@@ -48,6 +48,7 @@ from src.macro_sniper.lead_lag_engine import (
     MacroSniperArchitect,
     MacroSniperCommittee,
 )
+from src.macro_sniper.news_event_reactor import MacroEventSniperReactor
 
 try:
     from src.core.macro_news_engine import MacroNewsEngine
@@ -267,6 +268,7 @@ class GoldMacroSniperEngine:
         self.flow_analyzer = TickOrderFlowAnalyzer()
         self.liquidity_mapper = MicroLiquidityMapper()
         self.lead_lag_radar = CrossAssetLeadLagRadar(risk_calculator=self.risk_calculator)
+        self.event_reactor = MacroEventSniperReactor()
         self.architect = MacroSniperArchitect(risk_pct=self.risk_pct, profile=self.profile)
         self.committee = MacroSniperCommittee(risk_pct=self.risk_pct)
         self.trade_manager = HFTTradeManager(managed_file=managed_file, magic_filter=MAGIC_NUMBER_MACRO_SNIPER)
@@ -274,6 +276,7 @@ class GoldMacroSniperEngine:
 
         self.macro_snapshot: Dict[str, Any] = self._load_cached_macro()
         self.last_lead_lag: Dict[str, Any] = {}
+        self.last_event_context: Dict[str, Any] = {}
         self.last_microstructure: Dict[str, Any] = {}
         self.last_entry_plan: Dict[str, Any] = {}
         self.last_committee: Dict[str, Any] = {}
@@ -283,6 +286,7 @@ class GoldMacroSniperEngine:
         self.guardian_actions: List[Dict[str, Any]] = []
         self._entry_cooldowns: Dict[Tuple[int, str], float] = {}
         self._last_exit_by_login: Dict[int, Dict[str, Any]] = {}
+        self._prev_open_tickets_by_login: Dict[int, set[int]] = {}
         self._cached_realized_pnl_today: float = 0.0
         self._cached_learning_summary: Dict[str, Any] = {}
 
@@ -458,6 +462,54 @@ class GoldMacroSniperEngine:
                 account_login=login,
             )
 
+            # Detección instantánea (0ms) si una posición nuestra acaba de cerrarse por TP o SL entre dos pulsos
+            cur_owned_tickets = {
+                int(p.get("ticket", 0))
+                for p in gold_positions
+                if int(p.get("magic") or 0) == MAGIC_NUMBER_MACRO_SNIPER or str(p.get("comment") or "").startswith("MSN-")
+            }
+            prev_owned = self._prev_open_tickets_by_login.get(login, set())
+            if prev_owned - cur_owned_tickets:
+                closed_now = self._refresh_journal_locked(acct, sync_history=True)
+                if closed_now:
+                    last_tr = closed_now[-1]
+                    self._last_exit_by_login[login] = {
+                        "action": last_tr.get("action"),
+                        "exit_price": last_tr.get("close_price"),
+                        "mono": time.monotonic(),
+                        "outcome": last_tr.get("outcome"),
+                    }
+            self._prev_open_tickets_by_login[login] = cur_owned_tickets
+
+            event_ctx = self.event_reactor.evaluate_event_window(
+                macro_snapshot=self.macro_snapshot,
+                gold_m1=df_m1,
+                tick=tick,
+                tick_flow=flow,
+                liq=liq,
+                lead_lag=lead_lag,
+            )
+
+            # Si falta <= 3.5 min para el 2.º acto (ej. Conferencia de Prensa Fed 3:30 PM), proteger ganancias abiertas >= +0.55R
+            if event_ctx.get("protect_open_profits_now") and gold_positions:
+                for gp in gold_positions:
+                    if int(gp.get("magic") or 0) == MAGIC_NUMBER_MACRO_SNIPER:
+                        p_open = float(gp.get("price_open") or 0.0)
+                        p_sl = float(gp.get("sl") or 0.0)
+                        p_tp = float(gp.get("tp") or 0.0)
+                        p_buy = str(gp.get("type", "")).upper() in ("BUY", "COMPRA", "0")
+                        cur_px = float(tick.get("bid" if p_buy else "ask") or 0.0)
+                        init_r = abs(p_open - p_sl) if (p_open > 0 and p_sl > 0) else 0.0
+                        fav_r = (((cur_px - p_open) if p_buy else (p_open - cur_px)) / init_r) if init_r > 0 else 0.0
+                        already_safe = (p_sl >= p_open) if p_buy else (0 < p_sl <= p_open)
+                        if fav_r >= 0.55 and not already_safe:
+                            safe_sl = round(p_open + (0.15 * init_r if p_buy else -0.15 * init_r), int(tick.get("digits", 2)))
+                            if self.connector.modify_position(int(gp["ticket"]), sl=safe_sl, tp=p_tp):
+                                self._push_event(
+                                    "GUARDIAN",
+                                    f"🛡️ [ESCUDO PRE-DISCURSO FED] #{gp['ticket']} asegurado en Break-Even ({safe_sl}) antes de {event_ctx.get('event_title')}.",
+                                )
+
             raw_exit = self._last_exit_by_login.get(login)
             last_exit_ctx = None
             if isinstance(raw_exit, dict) and raw_exit.get("mono"):
@@ -479,6 +531,7 @@ class GoldMacroSniperEngine:
                 risk_pct=risk_pct if risk_pct is not None else self.risk_pct,
                 profile=self.profile,
                 last_exit_context=last_exit_ctx,
+                event_context=event_ctx,
             )
             comm = self.committee.evaluate(
                 symbol=broker_sym,
@@ -496,6 +549,7 @@ class GoldMacroSniperEngine:
             self.last_flow = flow
             self.last_microstructure = liq
             self.last_lead_lag = lead_lag
+            self.last_event_context = event_ctx
             self.last_entry_plan = plan
             self.last_committee = comm
             self.scan_cycles += 1
@@ -518,6 +572,7 @@ class GoldMacroSniperEngine:
                 "tick_flow": flow,
                 "microstructure": liq,
                 "lead_lag": lead_lag,
+                "event_context": event_ctx,
                 "entry_plan": plan,
                 "committee": comm,
                 "execution": execution,
@@ -746,6 +801,7 @@ class GoldMacroSniperEngine:
             out["ema21"] = ta.trend.ema_indicator(c, window=21)
             typ = (h + l + c) / 3.0
             out["vwap"] = (typ * vol).cumsum() / vol.cumsum()
+            ev_box = (self.last_event_context or {}).get("box") or {}
             levels = {
                 "entry_price": self.last_entry_plan.get("entry_price"),
                 "optimal_sl": self.last_entry_plan.get("optimal_sl"),
@@ -753,6 +809,8 @@ class GoldMacroSniperEngine:
                 "optimal_tp": self.last_entry_plan.get("optimal_tp"),
                 "pdh": self.last_microstructure.get("pdh"),
                 "pdl": self.last_microstructure.get("pdl"),
+                "pre_news_high": ev_box.get("high"),
+                "pre_news_low": ev_box.get("low"),
             }
             return {
                 "connected": True,
@@ -793,6 +851,7 @@ class GoldMacroSniperEngine:
             },
             "session": detect_market_session(),
             "lead_lag": self.last_lead_lag,
+            "event_context": self.last_event_context,
             "microstructure": self.last_microstructure,
             "entry_plan": self.last_entry_plan,
             "committee": self.last_committee,

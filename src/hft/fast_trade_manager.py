@@ -211,6 +211,15 @@ class HFTTradeManager(TradeManager):
             meta["current_rr"] = round(gain_rr, 2)
             meta["last_update"] = datetime.now().strftime("%H:%M:%S")
 
+            if self._is_pre_ny_rollover_harvest_window(symbol, connector):
+                sl_locked_r = (direction * (current_sl - price_open) / initial_risk) if current_sl > 0 else -1.0
+                if ((0.0 <= sl_locked_r < 0.50 and gain_rr > 0.05) or (0.45 <= gain_rr < 1.65 and sl_locked_r < 0.50)) and hasattr(connector, "close_position"):
+                    if connector.close_position(int(ticket)):
+                        actions.append(
+                            f"🛡️ [COSECHA PRE-ROLLOVER NY] #{ticket} ({symbol} {pos_type}) cerrada en +{gain_rr:.2f}R antes de las 17:00 NY."
+                        )
+                        continue
+
             is_ct = bool(meta.get("is_counter_trend", False))
             eff_be = float(meta.get("breakeven_trigger_r", 1.15 if is_ct else self.breakeven_rr_trigger))
             if peak_rr < min(eff_be, 1.15):

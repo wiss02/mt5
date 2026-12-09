@@ -977,10 +977,29 @@ class HFTEntryArchitect:
                 return "SELL", v3_sell_setup, v3_sell_score, reasons
             # Si no disparó un setup cuántico M1 puro, cae al superconjunto institucional SMC (Sweep, FVG, Momentum, Continuation)
 
-        # Evaluar candidato BUY (prohibido en Petróleo)
+        # Filtro Anti-Licuadora y Anti-Cuchillo M5/M15 para modo v2 en Oro (v1 permanece intacto)
+        v2_block_buy_cascade = False
+        if strategy_version == "v2" and is_gold_symbol(symbol) and forced_action is None:
+            if adx < 17.5 and er_m1 < 0.22 and (24.0 < range_pos < 76.0) and sweep == "NONE":
+                return (
+                    None,
+                    "WAIT_V2_CHOP_FILTER",
+                    0,
+                    [f"v2 Escudo Anti-Licuadora: Oro sin tendencia (ADX {adx:.1f} < 17.5, ER {er_m1:.2f}) en mitad del cajón."],
+                )
+            ema21_m5_cur = _safe_float(liq.get("ema21_m5"), m1_close)
+            if (
+                m5_trend == "BEARISH"
+                and m1_close < ema21_m5_cur
+                and (liq.get("m5_fan_bear") or str(liq.get("macro_bias", "")) == "BEARISH")
+                and not (sweep == "BULLISH_SWEEP" and range_pos <= 28.0)
+            ):
+                v2_block_buy_cascade = True
+
+        # Evaluar candidato BUY (prohibido en Petróleo y bloqueado en cascada bajista M5/M15 para v2)
         buy_score = 0
         buy_setup = "NO_SETUP"
-        if not is_oil and forced_action in (None, "BUY"):
+        if not is_oil and forced_action in (None, "BUY") and not v2_block_buy_cascade:
             if sweep == "BULLISH_SWEEP" and (delta >= 12.0 or abs_state in ("BULLISH_ABSORPTION", "BULLISH_IGNITION")):
                 buy_setup = "SWEEP_REVERSAL_IGNITION"
                 buy_score = 86 if vel >= 1.15 else 81
@@ -1362,16 +1381,20 @@ class HFTEntryArchitect:
                             ),
                         }
 
-            # 3) Recarga de Inventario Post-Cierre (evita re-entrar agotado en el mismo suelo/techo tras cobrar)
+            # 3) Escudo Anti-Punta Post-TP y Anti-Revancha Post-SL (instantáneo)
             if isinstance(last_exit_context, dict):
                 last_act = str(last_exit_context.get("action") or "").upper()
                 last_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
                 last_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
-                if last_act == chosen_action and last_px > 0 and last_age <= 720.0:
-                    if not is_buy:
-                        # Repetir SELL exige haber rebotado al menos cerca de EMA9 M1 o +0.35 ATR_M5 sobre el cierre previo
-                        reloaded = (entry_price >= ema9_m1_px - 0.20 * atr_m1) or (entry_price >= last_px + 0.35 * atr_m5)
-                        if not reloaded and entry_price <= last_px + 0.15 * atr_m5:
+                last_out = str(last_exit_context.get("outcome") or "").upper()
+                ema21_m1_px = _safe_float(liq.get("ema21_m1"), ema9_m1_px)
+                if last_act == chosen_action and last_px > 0:
+                    # 3A) Tras Stop Loss (< 10 min): prohibido volver a comprar/vender contra el cuchillo a los 5 segundos
+                    if last_out == "LOSS" and last_age <= 600.0:
+                        reclaimed = (is_buy and entry_price > ema21_m1_px and liq.get("m1_closed_bull")) or (
+                            (not is_buy) and entry_price < ema21_m1_px and liq.get("m1_closed_bear")
+                        )
+                        if last_age <= 240.0 or not reclaimed:
                             return {
                                 "success": False,
                                 "symbol": symbol,
@@ -1379,24 +1402,43 @@ class HFTEntryArchitect:
                                 "setup_name": setup_name,
                                 "strategy_version": eff_version,
                                 "error": (
-                                    f"Modo v2 Recarga Post-Cierre: evita re-vender piso agotado ({entry_price:.2f} tras salir en {last_px:.2f}) "
-                                    f"sin retroceso previo a EMA9 M1 ({ema9_m1_px:.2f})."
+                                    f"Modo v2 Anti-Cuchillo Post-SL ({int(last_age)}s): esperando giro real confirmado sobre EMA21 M1 ({ema21_m1_px:.2f})."
                                 ),
                             }
-                    else:
-                        reloaded = (entry_price <= ema9_m1_px + 0.20 * atr_m1) or (entry_price <= last_px - 0.35 * atr_m5)
-                        if not reloaded and entry_price >= last_px - 0.15 * atr_m5:
-                            return {
-                                "success": False,
-                                "symbol": symbol,
-                                "action": chosen_action,
-                                "setup_name": setup_name,
-                                "strategy_version": eff_version,
-                                "error": (
-                                    f"Modo v2 Recarga Post-Cierre: evita re-comprar techo agotado ({entry_price:.2f} tras salir en {last_px:.2f}) "
-                                    f"sin retroceso previo a EMA9 M1 ({ema9_m1_px:.2f})."
-                                ),
-                            }
+                    # 3B) Tras Ganancia / TP (< 15 min): prohibido recomprar en la punta del techo recién cobrado (usa EMA21 M1 + descuento real >= 0.28 ATR_M5)
+                    elif last_age <= 900.0:
+                        if not is_buy:
+                            pulled_back = (entry_price >= last_px + 0.28 * atr_m5) or (
+                                entry_price >= ema21_m1_px - 0.15 * atr_m1 and entry_price > last_px + 0.10 * atr_m5
+                            )
+                            if not pulled_back:
+                                return {
+                                    "success": False,
+                                    "symbol": symbol,
+                                    "action": chosen_action,
+                                    "setup_name": setup_name,
+                                    "strategy_version": eff_version,
+                                    "error": (
+                                        f"Modo v2 Recarga Post-Cierre (Anti-Punta Post-TP): prohibido re-vender suelo ({entry_price:.2f} tras cobrar en {last_px:.2f}) "
+                                        f"sin rebote real a EMA21 M1 ({ema21_m1_px:.2f})."
+                                    ),
+                                }
+                        else:
+                            pulled_back = (entry_price <= last_px - 0.28 * atr_m5) or (
+                                entry_price <= ema21_m1_px + 0.15 * atr_m1 and entry_price < last_px - 0.10 * atr_m5
+                            )
+                            if not pulled_back:
+                                return {
+                                    "success": False,
+                                    "symbol": symbol,
+                                    "action": chosen_action,
+                                    "setup_name": setup_name,
+                                    "strategy_version": eff_version,
+                                    "error": (
+                                        f"Modo v2 Recarga Post-Cierre (Anti-Punta Post-TP): prohibido re-comprar techo ({entry_price:.2f} tras cobrar en {last_px:.2f}) "
+                                        f"sin retroceso real a EMA21 M1 ({ema21_m1_px:.2f})."
+                                    ),
+                                }
 
         # Mejora #2: Distancia al primer muro institucional contrario antes del 1:2
         opposing_candidates: List[Tuple[float, str]] = []

@@ -143,8 +143,24 @@
     </section>
 
     <!-- Narrativa Ejecutiva Lead-Lag -->
-    <div id="narrative-bar" class="narrative-bar mb-3">
+    <div id="narrative-bar" class="narrative-bar mb-2">
       🎯 Esperando conexión a MetaTrader 5 para calcular la canasta DXY Sintética ICE y la brecha Lead-Lag frente al Oro.
+    </div>
+
+    <!-- Barra Cazador de Eventos Macro (FOMC / Fed / CPI · Certeza >= 88%) -->
+    <div id="event-reactor-bar" class="panel-card py-2 px-3 mb-3 border-warning">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+          <span id="ev-badge" class="badge bg-warning text-dark me-2">MODO EVENTO FOMC / CPI</span>
+          <strong id="ev-title">Radar Calendario Macro Activo</strong>
+          <span id="ev-phase" class="text-info ms-2 small">—</span>
+        </div>
+        <div class="d-flex flex-wrap gap-3 small">
+          <span>Caja Pre-Noticia: <strong id="ev-box" class="text-warning">—</strong></span>
+          <span>Spread Gate (&le; 2.25p): <strong id="ev-spread">—</strong></span>
+          <span>Gatillo Certeza (&ge; 88%): <strong id="ev-trigger">—</strong></span>
+        </div>
+      </div>
     </div>
 
     <!-- Panel Principal: Gráficos Duales + Comité Macro / Ejecución -->

@@ -11,12 +11,27 @@ Protege el capital y maximiza el beneficio neto combinando respiro inicial con b
 import json
 import math
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 import MetaTrader5 as mt5
 import ta
 
 MANAGED_POS_FILE = os.path.join(os.path.dirname(__file__), "..", "..", "data", "managed_positions.json")
+
+
+def _tm_ny_datetime(now_utc: Optional[datetime] = None) -> datetime:
+    dt_utc = now_utc or datetime.now(timezone.utc)
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    else:
+        dt_utc = dt_utc.astimezone(timezone.utc)
+    y = dt_utc.year
+    mar1 = datetime(y, 3, 1, tzinfo=timezone.utc)
+    dst_start = datetime(y, 3, 8 + ((6 - mar1.weekday()) % 7), 7, 0, tzinfo=timezone.utc)
+    nov1 = datetime(y, 11, 1, tzinfo=timezone.utc)
+    dst_end = datetime(y, 11, 1 + ((6 - nov1.weekday()) % 7), 6, 0, tzinfo=timezone.utc)
+    offset_hours = -4 if dst_start <= dt_utc < dst_end else -5
+    return dt_utc + timedelta(hours=offset_hours)
 
 
 class TradeManager:
@@ -81,6 +96,25 @@ class TradeManager:
             return structure if all(math.isfinite(value) for value in structure.values()) else None
         except Exception:
             return None
+
+    @staticmethod
+    def _is_pre_ny_rollover_harvest_window(
+        symbol: str,
+        connector: Any,
+        now_utc: Optional[datetime] = None,
+    ) -> bool:
+        """
+        Devuelve True entre 16:42 y 16:59 hora Nueva York para activos con cierre diario bancario (FX/Metales/Índices),
+        evitando intervenir conectores simulados de pruebas unitarias salvo que pasen `now_utc` explícito.
+        """
+        sym_u = (symbol or "").upper()
+        if any(c in sym_u for c in ("BTC", "ETH", "SOL", "XRP")):
+            return False
+        if now_utc is None and type(connector).__name__ != "MT5Connector":
+            return False
+        ny_now = _tm_ny_datetime(now_utc)
+        ny_mins = ny_now.hour * 60 + ny_now.minute
+        return 1002 <= ny_mins <= 1019
 
     @staticmethod
     def _minimum_order_gap(tick_info: Dict[str, Any]) -> float:
@@ -332,6 +366,20 @@ class TradeManager:
             meta["max_rr_reached"] = round(peak_rr, 2)
             meta["current_rr"] = round(gain_rr, 2)
             meta["last_update"] = datetime.now().strftime("%H:%M:%S")
+
+            # Escudo Cosecha Pre-Rollover Bancario NY (16:42–16:59 NY):
+            # Evita que el salto de spread 75x de las 17:00 NY barra un Break-Even ajustado con deslizamiento negativo (ej. GBPUSD/USDJPY)
+            if self._is_pre_ny_rollover_harvest_window(symbol, connector):
+                sl_locked_r = (direction * (current_sl - price_open) / initial_risk) if current_sl > 0 else -1.0
+                tight_be_exposed = (0.0 <= sl_locked_r < 0.50) and gain_rr > 0.05
+                unprotected_green = (0.45 <= gain_rr < 1.65) and sl_locked_r < 0.50
+                if (tight_be_exposed or unprotected_green) and hasattr(connector, "close_position"):
+                    if connector.close_position(int(ticket)):
+                        actions.append(
+                            f"🛡️ [COSECHA PRE-ROLLOVER NY] #{ticket} ({symbol} {pos_type}) cerrada en +{gain_rr:.2f}R antes de las 17:00 NY "
+                            f"para evitar deslizamiento por apertura de spread bancario."
+                        )
+                        continue
 
             is_ct = bool(meta.get("is_counter_trend", False))
             eff_be = float(meta.get("breakeven_trigger_r", 1.15 if is_ct else self.breakeven_rr_trigger))

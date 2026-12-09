@@ -229,45 +229,102 @@ class SupremeDirector:
             checklist.append({"filter": "Confirmación Micro-Estructura M15/M5", "passed": False, "detail": msg_kn})
             veto_reasons.append(msg_kn)
 
-        # Filtro Anti-Piso / Anti-Techo (no vender en el suelo ni comprar en el techo del rango 6h)
-        range_pos = market_scan.get("range_pos_pct")
-        if range_pos is None:
-            range_pos = entry_plan.get("range_pos_pct")
-        dist_ema21 = market_scan.get("dist_ema21_atr")
-        if dist_ema21 is None:
-            dist_ema21 = entry_plan.get("dist_ema21_atr")
-        if range_pos is not None:
-            rp = float(range_pos)
-            de = float(dist_ema21 or 0.0)
-            if proposed_action == "SELL":
-                min_sell_rp = 45.0 if is_oil else 35.0
-                if rp < min_sell_rp or de < -1.50:
-                    msg_pos = (
-                        f"Filtro Anti-Piso: {resolved_sym} en el {rp:.0f}% del rango 6h ({de:+.2f} ATR vs EMA21). "
-                        f"Prohibido vender en el piso; esperar retroceso a zona alta (>= {min_sell_rp:.0f}%)."
-                    )
-                    checklist.append({"filter": "Zona de Valor Premium/Discount (6h)", "passed": False, "detail": msg_pos})
-                    veto_reasons.append(msg_pos)
-                else:
-                    checklist.append({"filter": "Zona de Valor Premium/Discount (6h)", "passed": True, "detail": f"Ubicación válida para SELL: {rp:.0f}% del rango 6h ({de:+.2f} ATR vs EMA21)."})
-            elif proposed_action == "BUY":
-                if rp > 75.0 or de > 1.60:
-                    msg_pos = (
-                        f"Filtro Anti-Techo: {resolved_sym} en el {rp:.0f}% del rango 6h ({de:+.2f} ATR vs EMA21). "
-                        f"Prohibido comprar sobreextendido en techo; esperar pullback."
-                    )
-                    checklist.append({"filter": "Zona de Valor Premium/Discount (6h)", "passed": False, "detail": msg_pos})
-                    veto_reasons.append(msg_pos)
-                else:
-                    checklist.append({"filter": "Zona de Valor Premium/Discount (6h)", "passed": True, "detail": f"Ubicación válida para BUY: {rp:.0f}% del rango 6h ({de:+.2f} ATR vs EMA21)."})
-
-        # Auditoría en tiempo real de las 6 Skills Institucionales (si están presentes en market_scan)
+        # Filtro Anti-Piso / Anti-Techo Doble (6h M15 + 24h H1) para impedir vender en el suelo del día (ej. EURUSD 25% de 24h)
         skill_heatmap = market_scan.get("skill_heatmap") or {}
         regime = skill_heatmap.get("regime", "")
         adx_val = float(skill_heatmap.get("adx", 25.0) or 25.0)
         poc_val = skill_heatmap.get("poc")
         pdh_val = skill_heatmap.get("pdh")
         pdl_val = skill_heatmap.get("pdl")
+        asia_high_val = skill_heatmap.get("asia_high")
+        asia_low_val = skill_heatmap.get("asia_low")
+
+        range_pos = market_scan.get("range_pos_pct")
+        if range_pos is None:
+            range_pos = entry_plan.get("range_pos_pct")
+        range_pos_24h = market_scan.get("range_pos_pct_24h")
+        dist_ema21 = market_scan.get("dist_ema21_atr")
+        if dist_ema21 is None:
+            dist_ema21 = entry_plan.get("dist_ema21_atr")
+        strong_breakout_exception = bool(adx_val >= 28.0 and accel_ratio >= 0.75)
+
+        if range_pos is not None:
+            rp = float(range_pos)
+            rp24 = float(range_pos_24h) if range_pos_24h is not None else rp
+            de = float(dist_ema21 or 0.0)
+            if proposed_action == "SELL":
+                min_sell_rp = 45.0 if is_oil else 38.0
+                min_sell_24h = 45.0 if is_oil else 34.0
+                floor_24h_hit = (range_pos_24h is not None) and (rp24 < min_sell_24h) and not strong_breakout_exception
+                if rp < min_sell_rp or floor_24h_hit or de < -1.50:
+                    msg_pos = (
+                        f"Filtro Anti-Piso (6h+24h): {resolved_sym} en {rp:.0f}% (6h) / {rp24:.0f}% (24h H1) ({de:+.2f} ATR vs EMA21). "
+                        f"Prohibido vender en el piso; esperar retroceso a zona alta (>= {min_sell_rp:.0f}% 6h y >= {min_sell_24h:.0f}% 24h)."
+                    )
+                    checklist.append({"filter": "Zona de Valor Premium/Discount (6h + 24h H1)", "passed": False, "detail": msg_pos})
+                    veto_reasons.append(msg_pos)
+                else:
+                    checklist.append({"filter": "Zona de Valor Premium/Discount (6h + 24h H1)", "passed": True, "detail": f"Ubicación válida para SELL: {rp:.0f}% (6h) / {rp24:.0f}% (24h) ({de:+.2f} ATR vs EMA21)."})
+            elif proposed_action == "BUY":
+                ceil_24h_hit = (range_pos_24h is not None) and (rp24 > 75.0) and not strong_breakout_exception
+                if rp > 75.0 or ceil_24h_hit or de > 1.60:
+                    msg_pos = (
+                        f"Filtro Anti-Techo (6h+24h): {resolved_sym} en {rp:.0f}% (6h) / {rp24:.0f}% (24h H1) ({de:+.2f} ATR vs EMA21). "
+                        f"Prohibido comprar sobreextendido en techo; esperar pullback."
+                    )
+                    checklist.append({"filter": "Zona de Valor Premium/Discount (6h + 24h H1)", "passed": False, "detail": msg_pos})
+                    veto_reasons.append(msg_pos)
+                else:
+                    checklist.append({"filter": "Zona de Valor Premium/Discount (6h + 24h H1)", "passed": True, "detail": f"Ubicación válida para BUY: {rp:.0f}% (6h) / {rp24:.0f}% (24h) ({de:+.2f} ATR vs EMA21)."})
+
+        # Filtro Anti-Persecución de 4.ª / 5.ª Vela M15 Consecutiva (evita entrar al final de un tramo ya agotado)
+        bear_streak = int(market_scan.get("bear_m15_streak") or 0)
+        bull_streak = int(market_scan.get("bull_m15_streak") or 0)
+        de_cur = float(dist_ema21 or 0.0)
+        if adx_val < 28.0 and proposed_action == "SELL" and bear_streak >= 4 and de_cur <= -0.35:
+            msg_ch = (
+                f"Filtro Anti-Persecución: {resolved_sym} acumula {bear_streak} velas M15 bajistas seguidas ({de_cur:+.2f} ATR de EMA21). "
+                f"Movimiento agotado; esperar retroceso (pullback) a EMA 9/21 antes de vender."
+            )
+            checklist.append({"filter": "Anti-Persecución de Velas Agotadas", "passed": False, "detail": msg_ch})
+            veto_reasons.append(msg_ch)
+        elif adx_val < 28.0 and proposed_action == "BUY" and bull_streak >= 4 and de_cur >= 0.35:
+            msg_ch = (
+                f"Filtro Anti-Persecución: {resolved_sym} acumula {bull_streak} velas M15 alcistas seguidas ({de_cur:+.2f} ATR de EMA21). "
+                f"Movimiento agotado; esperar retroceso (pullback) a EMA 9/21 antes de comprar."
+            )
+            checklist.append({"filter": "Anti-Persecución de Velas Agotadas", "passed": False, "detail": msg_ch})
+            veto_reasons.append(msg_ch)
+
+        # Regla de Pista Libre >= 1.30R frente a Muros Mayores (PDL / PDH / Asia High-Low) en mercado normal (ADX < 26)
+        if adx_val < 26.0 and e_px > 0 and e_sl > 0 and abs(e_px - e_sl) > 0:
+            r_unit = abs(e_px - e_sl)
+            if proposed_action == "SELL":
+                for w_lbl, w_raw in (("PDL (Mínimo Ayer)", pdl_val), ("Piso Asia", asia_low_val)):
+                    if w_raw:
+                        w_f = float(w_raw)
+                        if 0 < (e_px - w_f) < (1.30 * r_unit):
+                            dist_r = (e_px - w_f) / r_unit
+                            msg_w = (
+                                f"Pista Bloqueada por Muro Institucional: {w_lbl} ({w_f}) está a solo {dist_r:.2f}R (< 1.30R requerido con ADX {adx_val:.1f}). "
+                                f"Prohibido vender directo contra soporte mayor."
+                            )
+                            checklist.append({"filter": "Pista Libre frente a Muros (PDL/Asia)", "passed": False, "detail": msg_w})
+                            veto_reasons.append(msg_w)
+                            break
+            elif proposed_action == "BUY":
+                for w_lbl, w_raw in (("PDH (Máximo Ayer)", pdh_val), ("Techo Asia", asia_high_val)):
+                    if w_raw:
+                        w_f = float(w_raw)
+                        if 0 < (w_f - e_px) < (1.30 * r_unit):
+                            dist_r = (w_f - e_px) / r_unit
+                            msg_w = (
+                                f"Pista Bloqueada por Muro Institucional: {w_lbl} ({w_f}) está a solo {dist_r:.2f}R (< 1.30R requerido con ADX {adx_val:.1f}). "
+                                f"Prohibido comprar directo contra techo mayor."
+                            )
+                            checklist.append({"filter": "Pista Libre frente a Muros (PDH/Asia)", "passed": False, "detail": msg_w})
+                            veto_reasons.append(msg_w)
+                            break
 
         if regime == "RANGO_LATERAL" and adx_val < 18.0 and accel_ratio < 0.75:
             msg_reg = f"Skill smc-liquidity-lens: Régimen RANGO_LATERAL (ADX {adx_val} < 18.0) con baja aceleración ({accel_ratio}x ATR). Evitando trampa lateral."

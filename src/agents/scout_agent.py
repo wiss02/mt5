@@ -282,10 +282,18 @@ class ScoutAgent:
         swing_high = max(swing_high_m15, swing_high_m5)
         range_low_6h = float(low_m15.iloc[-24:].min())
         range_high_6h = float(high_m15.iloc[-24:].max())
+        if df_h1 is not None and len(df_h1) >= 6:
+            range_low_24h = float(df_h1["low"].iloc[-24:].min())
+            range_high_24h = float(df_h1["high"].iloc[-24:].max())
+        else:
+            range_low_24h = float(low_m15.min())
+            range_high_24h = float(high_m15.max())
 
         current_price = tick["bid"] if macro_trend == "BEARISH" else tick["ask"]
         range_span_6h = max(range_high_6h - range_low_6h, point)
         range_pos_pct = round(((current_price - range_low_6h) / range_span_6h) * 100.0, 1)
+        range_span_24h = max(range_high_24h - range_low_24h, point)
+        range_pos_pct_24h = round(((current_price - range_low_24h) / range_span_24h) * 100.0, 1)
         dist_ema21_atr = round((current_price - ema21) / max(atr, point), 2)
         last_6_m15_candles = [
             {
@@ -690,6 +698,9 @@ class ScoutAgent:
             "range_low_6h": round(range_low_6h, digits),
             "range_high_6h": round(range_high_6h, digits),
             "range_pos_pct": range_pos_pct,
+            "range_low_24h": round(range_low_24h, digits),
+            "range_high_24h": round(range_high_24h, digits),
+            "range_pos_pct_24h": range_pos_pct_24h,
             "dist_ema21_atr": dist_ema21_atr,
             "last_6_m15_candles": last_6_m15_candles,
             "reasons": reasons,

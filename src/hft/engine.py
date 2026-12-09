@@ -152,6 +152,7 @@ class NexusHFTEngine:
         self.guardian_actions: List[Dict[str, Any]] = []
         self._entry_cooldowns: Dict[Tuple[int, str, str], float] = {}
         self._last_exit_by_login: Dict[int, Dict[str, Any]] = {}
+        self._prev_open_tickets_by_login: Dict[int, set[int]] = {}
 
         self.fast_cycles: int = 0
         self.scan_cycles: int = 0
@@ -299,6 +300,22 @@ class NexusHFTEngine:
         ro_blk, ro_msg = _is_daily_rollover_blackout(broker_sym)
         if ro_blk:
             return False, ro_msg
+
+        # Escudo Pre-Impacto y Choque Inicial FOMC/CPI (-2m a +15m): evita entrar en la trampa de spread de las 3:00/3:30 PM
+        high_evs = ((self.gold_macro or {}).get("news") or {}).get("high_impact_events") or []
+        for ev in high_evs:
+            if not isinstance(ev, dict):
+                continue
+            try:
+                m_ev = float(ev.get("minutes_to_event"))
+            except (TypeError, ValueError):
+                continue
+            if -2.0 <= m_ev <= 15.0:
+                ev_t = str(ev.get("title") or "Evento Macro USD")
+                return (
+                    False,
+                    f"Escudo Evento Macro ({ev_t}, {m_ev:+.1f}m): HFT congelado en ventana crítica (-15m a +2m); delegando caza post-noticia a 8030.",
+                )
 
         login = int(account.get("login") or 0)
         key = (login, RiskGuardian._clean_base_symbol(canon_sym), action.upper())
@@ -524,8 +541,27 @@ class NexusHFTEngine:
             login = int(acct.get("login") or 0)
             acct_mode = str(acct.get("mode", self.connector.active_mode))
 
-            if self._journal_cache_key != (login, acct_mode):
+            # Detección instantánea (0ms) de cierres TP/SL entre dos ciclos para activar de inmediato el Escudo Anti-Punta Post-TP / Anti-Revancha Post-SL
+            cur_hft_tickets = {
+                int(p.get("ticket", 0))
+                for p in all_positions
+                if is_gold_symbol(p.get("symbol", ""))
+                and (int(p.get("magic") or 0) == MAGIC_NUMBER_HFT or str(p.get("comment") or "").startswith("HFT-"))
+            }
+            prev_hft_tickets = self._prev_open_tickets_by_login.get(login, set())
+            if prev_hft_tickets - cur_hft_tickets:
+                closed_now = self._refresh_journal_cache_locked(acct, sync_history=True)
+                if closed_now:
+                    last_tr = closed_now[-1]
+                    self._last_exit_by_login[login] = {
+                        "action": last_tr.get("action"),
+                        "exit_price": last_tr.get("close_price"),
+                        "mono": time.monotonic(),
+                        "outcome": last_tr.get("outcome"),
+                    }
+            elif self._journal_cache_key != (login, acct_mode):
                 self._refresh_journal_cache_locked(acct, sync_history=False)
+            self._prev_open_tickets_by_login[login] = cur_hft_tickets
 
             realized_pnl_today = self._cached_realized_pnl_today
             learning_summary = self._cached_learning_summary

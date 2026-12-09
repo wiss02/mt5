@@ -401,8 +401,30 @@ class MacroSniperArchitect:
         sell_score = 0
         sell_setup = "NO_SETUP"
 
+        # Filtro Anti-Licuadora (ej. rango muerto ADX < 17.5 o víspera FOMC/CPI):
+        # Prohíbe disparar en mitad del cajón (24%..76%) sin eficiencia direccional ni barrido extremo
+        er_m1 = _safe_float(liq.get("kaufman_er_m1"), 0.30)
+        in_box_middle = 24.0 < range_pos < 76.0
+        if forced_action is None and adx < 17.5 and er_m1 < 0.24 and in_box_middle and sweep == "NONE":
+            return (
+                None,
+                "ANTI_CHOP_ADX_SHIELD",
+                0,
+                [f"Escudo Anti-Licuadora activo: Oro en rango lateral sin tendencia (ADX {adx:.1f} < 17.5, Eficiencia {er_m1 * 100:.0f}%). Esperando ruptura o extremo."],
+            )
+
+        # Bloqueo Anti-Cuchillo M5+M15: prohibido comprar por inercia de VIX mientras M5 cae con estructura bajista y sin barrido de piso
+        m15_bear_cascade = bool(macro_h1 == "BEARISH" or (m5_trend == "BEARISH" and m1_close < ema21_m5 - 0.25 * atr_m5))
+        block_buy_falling_knife = bool(
+            forced_action is None
+            and m5_trend == "BEARISH"
+            and m15_bear_cascade
+            and sweep != "BULLISH_SWEEP"
+            and not (liq.get("m1_closed_bull") and m1_close > ema21_m1 and delta >= 16.0)
+        )
+
         # === CANDIDATOS BUY (Impulso alcista de Oro por caída de DXY/Bonos o Refugio VIX) ===
-        if forced_action in (None, "BUY"):
+        if forced_action in (None, "BUY") and not block_buy_falling_knife:
             # 1) Lead-Lag Catch-Up Snipe: DXY + Bonos ya cayeron fuerte y el Oro empieza a despertar
             if gap >= min_gap and pressure >= min_press and m1_bull_trigger and delta >= 6.0 and not (m5_trend == "BEARISH" and adx >= 32.0 and not liq.get("m1_closed_bull")):
                 buy_setup = "LEAD_LAG_CATCHUP_SNIPE"
@@ -526,6 +548,7 @@ class MacroSniperArchitect:
         *,
         profile: Optional[str] = None,
         last_exit_context: Optional[Dict[str, Any]] = None,
+        event_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         if not is_gold_symbol(symbol):
             return {"success": False, "symbol": symbol, "error": "Este Francotirador Macro opera exclusivamente Oro (XAUUSD)."}
@@ -537,9 +560,55 @@ class MacroSniperArchitect:
             eff_profile = "balanced"
 
         req_action = action.upper() if action and action.upper() in ("BUY", "SELL") else None
-        chosen_action, setup_name, setup_score, setup_reasons = self._select_macro_setup(
-            lead_lag, liq, tick_flow, forced_action=req_action, profile=eff_profile
-        )
+        ev_ctx = event_context if isinstance(event_context, dict) else {}
+        ev_override_anchor: Optional[float] = None
+        ev_override_tp_ratio: Optional[float] = None
+        ev_force_runner = False
+
+        # Gobernanza del Cazador de Eventos FOMC / CPI (cuando una noticia USD High está en ventana activa)
+        if req_action is None and ev_ctx.get("active"):
+            if ev_ctx.get("require_high_adx_pre_event") and not ev_ctx.get("block_standard_entries"):
+                adx_now = _safe_float(liq.get("eff_adx"), 20.0)
+                if adx_now < 20.0:
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": "HOLD",
+                        "setup_name": "PRE_EVENT_CHOP_SHIELD",
+                        "setup_score": 0,
+                        "profile": eff_profile,
+                        "error": f"{ev_ctx.get('phase_label_es')} (ADX actual {adx_now:.1f} < 20.0).",
+                    }
+            if ev_ctx.get("block_standard_entries"):
+                ev_sig = ev_ctx.get("signal") if isinstance(ev_ctx.get("signal"), dict) else {}
+                if ev_sig.get("approved") and ev_sig.get("action") in ("BUY", "SELL"):
+                    chosen_action = str(ev_sig["action"]).upper()
+                    setup_name = str(ev_sig.get("setup_name") or "FOMC_SECOND_WAVE_PULLBACK")
+                    setup_score = int(ev_sig.get("certainty_score") or 90)
+                    setup_reasons = [str(ev_sig.get("summary_es") or "Gatillo institucional post-noticia confirmado.")]
+                    if ev_sig.get("structural_sl_anchor"):
+                        ev_override_anchor = _safe_float(ev_sig.get("structural_sl_anchor"), 0.0)
+                    if ev_sig.get("tp_ratio"):
+                        ev_override_tp_ratio = _safe_float(ev_sig.get("tp_ratio"), 3.20)
+                    ev_force_runner = bool(ev_sig.get("runner_mode", True))
+                else:
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": "HOLD",
+                        "setup_name": str(ev_ctx.get("phase") or "EVENT_SHIELD_WAIT"),
+                        "setup_score": 0,
+                        "profile": eff_profile,
+                        "error": str(ev_ctx.get("phase_label_es") or "Esperando confirmación post-noticia con spread normalizado."),
+                    }
+            else:
+                chosen_action, setup_name, setup_score, setup_reasons = self._select_macro_setup(
+                    lead_lag, liq, tick_flow, forced_action=req_action, profile=eff_profile
+                )
+        else:
+            chosen_action, setup_name, setup_score, setup_reasons = self._select_macro_setup(
+                lead_lag, liq, tick_flow, forced_action=req_action, profile=eff_profile
+            )
         if not chosen_action:
             return {
                 "success": False,
@@ -592,32 +661,50 @@ class MacroSniperArchitect:
                     "error": f"Filtro Anti-Techo 6h ({range_pos:.1f}% > {max_buy_pos:.0f}%).",
                 }
 
-        # Recarga Post-Cierre Francotirador (evita disparar dos veces seguidas en el mismo precio sin retroceso de 6 min)
+        # Recarga Post-Cierre Francotirador (instantánea: evita recomprar techo tras TP o re-entrar en cuchillo tras SL)
         if req_action is None and isinstance(last_exit_context, dict):
             last_act = str(last_exit_context.get("action") or "").upper()
             last_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
             last_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
+            last_out = str(last_exit_context.get("outcome") or "").upper()
             ema9_m1_px = _safe_float(liq.get("ema9_m1"), entry_price)
+            ema21_m1_px = _safe_float(liq.get("ema21_m1"), ema9_m1_px)
             atr_m1_pre = max(_safe_float(liq.get("atr_m1")), pip_sz * 5.0)
-            if last_act == chosen_action and last_px > 0 and last_age <= 360.0:
-                if is_buy and entry_price >= last_px and entry_price > (ema9_m1_px + 0.30 * atr_m1_pre):
-                    return {
-                        "success": False,
-                        "symbol": symbol,
-                        "action": chosen_action,
-                        "setup_name": setup_name,
-                        "error": "Recarga Francotirador: esperando retroceso a EMA9 M1 tras cobro reciente.",
-                    }
-                if (not is_buy) and entry_price <= last_px and entry_price < (ema9_m1_px - 0.30 * atr_m1_pre):
-                    return {
-                        "success": False,
-                        "symbol": symbol,
-                        "action": chosen_action,
-                        "setup_name": setup_name,
-                        "error": "Recarga Francotirador: esperando rebote a EMA9 M1 tras cobro reciente.",
-                    }
+            atr_m5_pre = max(_safe_float(liq.get("atr_m5")), atr_m1_pre * 1.5)
+            if last_act == chosen_action and last_px > 0:
+                # 1) Tras Stop Loss (< 10 min): prohibido insistir contra el cuchillo sin recuperar EMA21 M1
+                if last_out == "LOSS" and last_age <= 600.0:
+                    reclaimed = (is_buy and entry_price > ema21_m1_px and liq.get("m1_closed_bull")) or (
+                        (not is_buy) and entry_price < ema21_m1_px and liq.get("m1_closed_bear")
+                    )
+                    if last_age <= 240.0 or not reclaimed:
+                        return {
+                            "success": False,
+                            "symbol": symbol,
+                            "action": chosen_action,
+                            "setup_name": setup_name,
+                            "error": f"Escudo Anti-Revancha post-SL ({int(last_age)}s): esperando giro confirmado sobre EMA21 M1.",
+                        }
+                # 2) Tras Ganancia / TP (< 15 min): prohibido volver a comprar en la punta del techo recién cobrado sin pullback real
+                if last_age <= 900.0:
+                    if is_buy and entry_price >= (last_px - 0.20 * atr_m5_pre) and entry_price > (ema21_m1_px + 0.25 * atr_m1_pre):
+                        return {
+                            "success": False,
+                            "symbol": symbol,
+                            "action": chosen_action,
+                            "setup_name": setup_name,
+                            "error": f"Escudo Anti-Punta Post-TP: prohibido recomprar techo ({last_px:.2f}) sin pullback a EMA21 M1.",
+                        }
+                    if (not is_buy) and entry_price <= (last_px + 0.20 * atr_m5_pre) and entry_price < (ema21_m1_px - 0.25 * atr_m1_pre):
+                        return {
+                            "success": False,
+                            "symbol": symbol,
+                            "action": chosen_action,
+                            "setup_name": setup_name,
+                            "error": f"Escudo Anti-Punta Post-TP: prohibido revender piso ({last_px:.2f}) sin rebote a EMA21 M1.",
+                        }
 
-        # Diseño Científico del Stop Loss Táctico M5/M1 (48 a 125 pips = $4.80 a $12.50, >= 12x Spread + Anti-StopHunt PDH/PDL)
+        # Diseño Científico del Stop Loss Táctico M5/M1 (48 a 135 pips = $4.80 a $13.50, >= 12x Spread + Anti-StopHunt PDH/PDL)
         atr_m1 = max(_safe_float(liq.get("atr_m1")), pip_sz * 3.0)
         atr_m5 = max(_safe_float(liq.get("atr_m5")), atr_m1 * 1.5)
         broker_stops_dist = max(
@@ -625,13 +712,16 @@ class MacroSniperArchitect:
             int(tick.get("trade_freeze_level", 0) or 0) * point,
         )
         sl_floor_dist = max(48.0 * pip_sz, 12.0 * spread_price, 1.20 * atr_m1, 0.75 * atr_m5, 1.5 * broker_stops_dist)
-        sl_ceil_dist = max(sl_floor_dist, min(125.0 * pip_sz, 1.55 * atr_m5))
+        sl_ceil_max_pips = 145.0 if ev_force_runner else 125.0
+        sl_ceil_dist = max(sl_floor_dist, min(sl_ceil_max_pips * pip_sz, (1.85 if ev_force_runner else 1.55) * atr_m5))
         buffer = 0.25 * atr_m5 + spread_price
 
         pdh = _safe_float(liq.get("pdh"), 0.0)
         pdl = _safe_float(liq.get("pdl"), 0.0)
         if is_buy:
             struct_lo = min(_safe_float(liq.get("swing_low_m1"), entry_price), _safe_float(liq.get("swing_low_m5"), entry_price))
+            if ev_override_anchor and 0 < ev_override_anchor < entry_price:
+                struct_lo = ev_override_anchor
             # Protección Anti-StopHunt (Skill gold-macro-engine #3): si PDL está muy cerca debajo, cubrir detrás de PDL
             if pdl > 0 and 0 < (entry_price - pdl) <= (0.55 * atr_m5):
                 struct_lo = min(struct_lo, pdl)
@@ -640,6 +730,8 @@ class MacroSniperArchitect:
             optimal_sl = round(entry_price - sl_dist, digits)
         else:
             struct_hi = max(_safe_float(liq.get("swing_high_m1"), entry_price), _safe_float(liq.get("swing_high_m5"), entry_price))
+            if ev_override_anchor and ev_override_anchor > entry_price:
+                struct_hi = ev_override_anchor
             if pdh > 0 and 0 < (pdh - entry_price) <= (0.55 * atr_m5):
                 struct_hi = max(struct_hi, pdh)
             raw_dist = ((struct_hi + buffer) - entry_price) if struct_hi > entry_price else (1.05 * atr_m5)
@@ -660,7 +752,7 @@ class MacroSniperArchitect:
         macro_h1 = str(liq.get("macro_bias", "NEUTRAL"))
         is_counter_h1 = (is_buy and macro_h1 == "BEARISH") or ((not is_buy) and macro_h1 == "BULLISH")
         is_counter_m5 = (is_buy and m5_trend == "BEARISH") or ((not is_buy) and m5_trend == "BULLISH")
-        is_counter_trend = bool(is_counter_h1 or is_counter_m5)
+        is_counter_trend = bool((is_counter_h1 or is_counter_m5) and not ev_force_runner)
         eff_adx = _safe_float(liq.get("eff_adx"), 20.0)
         breakeven_trigger_r = 1.15 if is_counter_trend else 1.35
 
@@ -672,8 +764,16 @@ class MacroSniperArchitect:
             nearest_magnet_r = round(abs(float(m_lvl) - entry_price) / risk_distance, 2)
             nearest_magnet_label = m_lbl
 
-        # Cobro Directo 1:2.10 vs Macro Runner 1:3.10 cuando hay presión macro intensa (>= 52) y ADX >= 25
-        if (not is_counter_trend) and abs(pressure) >= 52.0 and eff_adx >= 25.0 and (nearest_magnet_r is None or nearest_magnet_r >= 2.50):
+        # Modo Evento FOMC/CPI Runner (1:3.20+) o Cobro Directo 1:2.10 vs Macro Runner 1:3.10
+        if ev_force_runner:
+            trade_style = "TREND_RUNNER"
+            runner_potential = True
+            effective_tp_ratio = round(float(ev_override_tp_ratio or 3.20), 2)
+            tp_note = (
+                f"Modo Evento FOMC/CPI Runner 1:{effective_tp_ratio:.2f}: "
+                f"Break-Even +1.35R, Candado +1.65R en 2.0R -> +2.00R en +2.35R y surf de ola macro"
+            )
+        elif (not is_counter_trend) and abs(pressure) >= 52.0 and eff_adx >= 25.0 and (nearest_magnet_r is None or nearest_magnet_r >= 2.50):
             trade_style = "TREND_RUNNER"
             runner_potential = True
             effective_tp_ratio = 3.10
