@@ -298,6 +298,8 @@ class GoldMacroSniperEngine:
 
         self._stop_event = threading.Event()
         self._threads: List[threading.Thread] = []
+        self._manual_disconnect: bool = False
+        self._last_auto_attach_mono: float = 0.0
 
     @staticmethod
     def _load_cached_macro() -> Dict[str, Any]:
@@ -352,6 +354,7 @@ class GoldMacroSniperEngine:
 
     def connect(self, mode: Optional[str] = None) -> bool:
         with self._lock:
+            self._manual_disconnect = False
             target = (mode or self.connector.active_mode or "DEMO").upper()
             if target not in TERMINAL_CONFIGS:
                 self.last_error = f"Modo inválido: {target}"
@@ -368,6 +371,7 @@ class GoldMacroSniperEngine:
 
     def disconnect(self) -> None:
         with self._lock:
+            self._manual_disconnect = True
             self.connector.disconnect()
             self._push_event("SYSTEM", "MT5 desconectado.")
 
@@ -914,6 +918,11 @@ class GoldMacroSniperEngine:
     def _radar_loop(self) -> None:
         while not self._stop_event.wait(2.0):
             try:
+                if not self.connector.is_connected and not self._manual_disconnect:
+                    now_m = time.monotonic()
+                    if now_m - self._last_auto_attach_mono >= 4.0:
+                        self._last_auto_attach_mono = now_m
+                        self.try_auto_connect_visible_terminal()
                 if self.connector.is_connected:
                     self.scan_lead_lag()
             except Exception:

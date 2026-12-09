@@ -1154,6 +1154,7 @@ class PanelServer(ThreadingHTTPServer):
         self.auto_trade_enabled = False
         self.service.cli_auto_trade_enabled = lambda: self.auto_trade_enabled
         self.guardian_actions: list[dict] = []
+        self._manual_disconnect = False
         self._stop_event = threading.Event()
         self._restore_previous_runtime_state()
         super().__init__(("127.0.0.1", port), PanelHandler)
@@ -1215,9 +1216,11 @@ class PanelServer(ThreadingHTTPServer):
                 logging.exception("Error en vigilante instantáneo de SL (1s)")
 
     def _auto_scan_loop(self) -> None:
-        """Hilo separado cada 12 segundos para el escaneo y debate multi-agente."""
-        while not self._stop_event.wait(12.0):
+        """Hilo separado cada 12 segundos para el escaneo y debate multi-agente (y auto-acople limpio cuando el usuario abre MT5)."""
+        while not self._stop_event.wait(6.0):
             try:
+                if not self.service.connector.is_connected and not self._manual_disconnect:
+                    self._restore_previous_runtime_state()
                 if self.service.connector.is_connected:
                     run_live_committee_scan(self.service, auto_trade=self.auto_trade_enabled)
             except Exception:
@@ -1648,9 +1651,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         service = self.server.service
         try:
             if mode == "disconnect":
+                self.server._manual_disconnect = True
                 service.disconnect()
                 self.send_json({"message": "Terminal desconectado."})
             elif service.connect(mode):
+                self.server._manual_disconnect = False
                 threading.Thread(
                     target=lambda: run_live_committee_scan(service, auto_trade=self.server.auto_trade_enabled),
                     daemon=True,

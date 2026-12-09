@@ -162,6 +162,8 @@ class NexusHFTEngine:
 
         self._stop_event = threading.Event()
         self._threads: List[threading.Thread] = []
+        self._manual_disconnect: bool = False
+        self._last_auto_attach_mono: float = 0.0
 
     @staticmethod
     def _load_cached_gold_macro() -> Dict[str, Any]:
@@ -233,6 +235,7 @@ class NexusHFTEngine:
 
     def connect(self, mode: Optional[str] = None) -> bool:
         with self._lock:
+            self._manual_disconnect = False
             target = (mode or self.connector.active_mode or "DEMO").upper()
             if target not in TERMINAL_CONFIGS:
                 self.last_error = f"Modo inválido: {target}"
@@ -249,6 +252,7 @@ class NexusHFTEngine:
 
     def disconnect(self) -> None:
         with self._lock:
+            self._manual_disconnect = True
             self.connector.disconnect()
             self._push_event("SYSTEM", "Terminal MT5 desconectado.")
 
@@ -1066,6 +1070,11 @@ class NexusHFTEngine:
     def _scanner_loop(self) -> None:
         while not self._stop_event.wait(0.25 if self.strategy_version == "v3" else 0.80):
             try:
+                if not self.connector.is_connected and not self._manual_disconnect:
+                    now_m = time.monotonic()
+                    if now_m - self._last_auto_attach_mono >= 4.0:
+                        self._last_auto_attach_mono = now_m
+                        self.try_auto_connect_visible_terminal()
                 if self.connector.is_connected:
                     self.scan_all_microstructure()
             except Exception:
