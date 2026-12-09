@@ -672,18 +672,21 @@ class MacroSniperArchitect:
             atr_m1_pre = max(_safe_float(liq.get("atr_m1")), pip_sz * 5.0)
             atr_m5_pre = max(_safe_float(liq.get("atr_m5")), atr_m1_pre * 1.5)
             if last_act == chosen_action and last_px > 0:
-                # 1) Tras Stop Loss (< 10 min): prohibido insistir contra el cuchillo sin recuperar EMA21 M1
+                # 1) Tras Stop Loss (< 10 min): SIN reloj ciego de 4m -> destraba AL INSTANTE cuando recupera EMA21 M1 + vela cerrada + presión macro / gatillo FOMC
                 if last_out == "LOSS" and last_age <= 600.0:
-                    reclaimed = (is_buy and entry_price > ema21_m1_px and liq.get("m1_closed_bull")) or (
-                        (not is_buy) and entry_price < ema21_m1_px and liq.get("m1_closed_bear")
+                    fomc_confirmed = str(setup_name or "").startswith("FOMC_")
+                    macro_aligned = (is_buy and pressure >= 22.0) or ((not is_buy) and pressure <= -22.0)
+                    reclaimed = (
+                        (is_buy and entry_price > ema21_m1_px and liq.get("m1_closed_bull") and (macro_aligned or fomc_confirmed))
+                        or ((not is_buy) and entry_price < ema21_m1_px and liq.get("m1_closed_bear") and (macro_aligned or fomc_confirmed))
                     )
-                    if last_age <= 240.0 or not reclaimed:
+                    if last_age < 12.0 or not reclaimed:
                         return {
                             "success": False,
                             "symbol": symbol,
                             "action": chosen_action,
                             "setup_name": setup_name,
-                            "error": f"Escudo Anti-Revancha post-SL ({int(last_age)}s): esperando giro confirmado sobre EMA21 M1.",
+                            "error": f"Escudo Anti-Revancha post-SL ({int(last_age)}s): esperando giro confirmado sobre EMA21 M1 con respaldo macro.",
                         }
                 # 2) Tras Ganancia / TP (< 15 min): prohibido volver a comprar en la punta del techo recién cobrado sin pullback real
                 if last_age <= 900.0:

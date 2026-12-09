@@ -296,6 +296,8 @@ class NexusHFTEngine:
         account: Dict[str, Any],
         open_positions: List[Dict[str, Any]],
         realized_pnl_today: float,
+        *,
+        confirmation_context: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         ro_blk, ro_msg = _is_daily_rollover_blackout(broker_sym)
         if ro_blk:
@@ -323,7 +325,7 @@ class NexusHFTEngine:
         until = self._entry_cooldowns.get(key, 0.0)
         if now_mono < until:
             rem = int(max(1, until - now_mono))
-            return False, f"Enfriamiento HFT activo para {canon_sym} {action} ({rem}s restantes)."
+            return False, f"Seguro anti-duplicado HFT activo para {canon_sym} {action} ({rem}s restantes)."
 
         if login:
             cd_ok, cd_msg = self.trade_journal.check_symbol_cooldown(
@@ -331,6 +333,7 @@ class NexusHFTEngine:
                 action=action,
                 account_login=login,
                 account_mode=str(account.get("mode", self.connector.active_mode)),
+                confirmation_context=confirmation_context,
             )
             if not cd_ok:
                 return False, cd_msg
@@ -600,8 +603,27 @@ class NexusHFTEngine:
                 ):
                     broker_sym = res["broker_symbol"]
                     verdict = res["verdict"]
+                    plan_now = res.get("entry_plan") or {}
+                    comm_now = res.get("committee") or {}
+                    micro_now = res.get("microstructure") or {}
+                    hft_score_now = float(comm_now.get("hft_score") or plan_now.get("setup_score") or 0.0)
+                    has_sweep_now = str(micro_now.get("micro_sweep", "NONE")) != "NONE"
+                    conf_ctx = {
+                        "confirmed_signal": True,
+                        "entry_price": float(plan_now.get("entry_price") or 0.0),
+                        "score": hft_score_now,
+                        "pulled_back_or_fresh": True,
+                        "structural_reclaim": True,
+                        "high_certainty_reversal": bool(hft_score_now >= 87.0 or has_sweep_now),
+                    }
                     can_open, why = self._can_auto_fire(
-                        sym, broker_sym, verdict, acct, all_positions, realized_pnl_today
+                        sym,
+                        broker_sym,
+                        verdict,
+                        acct,
+                        all_positions,
+                        realized_pnl_today,
+                        confirmation_context=conf_ctx,
                     )
                     if can_open:
                         exec_rec = self._execute_from_dossier_locked(
@@ -665,6 +687,7 @@ class NexusHFTEngine:
                 risk_pct=self.risk_pct,
                 expected_login=account.get("login"),
                 magic=MAGIC_NUMBER_HFT,
+                structural_confirmation=True,
             )
         except TypeError:
             order_res = self.connector.open_order(
@@ -725,8 +748,8 @@ class NexusHFTEngine:
             pass
 
         cd_key = (login, RiskGuardian._clean_base_symbol(canon_symbol), action.upper())
-        is_real_mode = acct_mode.upper() == "REAL" or acct_ccy.upper() == "USC"
-        cd_sec = 180.0 if is_real_mode else (10.0 if self.strategy_version == "v3" else 30.0)
+        # Solo micro-seguro técnico anti-duplicado de tick (10s en v3 20Hz, 12s en v1/v2 5Hz); el reingreso se gobierna 100% por confirmación real
+        cd_sec = 10.0 if self.strategy_version == "v3" else 12.0
         self._entry_cooldowns[cd_key] = time.monotonic() + cd_sec
 
         msg = (

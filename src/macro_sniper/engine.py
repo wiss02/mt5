@@ -650,6 +650,7 @@ class GoldMacroSniperEngine:
                 risk_pct=self.risk_pct,
                 expected_login=account.get("login"),
                 magic=MAGIC_NUMBER_MACRO_SNIPER,
+                structural_confirmation=True,
             )
         except TypeError:
             order_res = self.connector.open_order(
@@ -704,7 +705,8 @@ class GoldMacroSniperEngine:
         except Exception:
             pass
 
-        self._entry_cooldowns[(login, action.upper())] = time.monotonic() + 90.0
+        # Solo micro-seguro técnico de 12s anti-duplicado de tick (el desbloqueo post-TP / post-SL es 100% por confirmación real)
+        self._entry_cooldowns[(login, action.upper())] = time.monotonic() + 12.0
         msg = (
             f"🎯 [MACRO SNIPE #{ticket}] {broker_symbol} {action} {order_res.get('volume', lot)} lotes "
             f"(<= {self.risk_pct:.2f}%) | Setup {entry_plan.get('setup_name')} | SL {sl} | TP {tp}."

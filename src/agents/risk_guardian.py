@@ -196,15 +196,18 @@ def global_mt5_cross_bot_discipline_veto(
     account_currency: str = "USD",
     closed_episodes: list[Dict[str, Any]] | None = None,
     allow_layer2_freeroll: bool = False,
+    confirmation_verified: bool = False,
 ) -> str | None:
     """
-    Memoria y Freno Global Compartido entre TODOS los bots (8000, 8020, 8030 y 8040) leyendo directo de MT5:
-    1. Post-TP Global (12m): Si cualquier bot acaba de cobrar ganancia en ese activo y dirección, ningún otro
-       bot puede recomprar el mismo techo ni revender el mismo piso sin un retroceso real.
-    2. Post-SL Inmediato (5m): Si cualquier bot acaba de tocar Stop Loss en ese activo y dirección, todos los
-       bots respetan 5m de enfriamiento para no turnarse atrapando el mismo cuchillo.
-    3. Freno Anti-Racha (30m): Si las últimas 2 operaciones cerradas (de cualquier bot) en los últimos 45m en
-       ese activo fueron 2 Stop Loss seguidos en la misma dirección, frena 30m esa dirección en toda la mesa.
+    Disciplina Global Compartida entre TODOS los bots MT5 (8000, 8020, 8030 y 8040) SIN RELOJES CIEGOS:
+    1. Post-TP Global (Desbloqueo por Precio): Prohibido que cualquier bot recompre el techo o revenda
+       el piso recién cobrado, pero SE DESTRABA AL INSTANTE en cuanto hay pullback real (>= min_pb).
+    2. Post-SL Global (Desbloqueo por Confirmación Estructural / Matemática): Cero espera fija de 5m.
+       Solo aplica 12s anti-doble-clic y bloquea entrar en el mismo cuchillo roto, destrabándose de
+       inmediato cuando el precio recupera estructura (>= min_reclaim) o llega confirmación matemática/estructural.
+    3. Anti-Racha 2 SL Seguidos (Desbloqueo por Quiebre Estructural / Certeza Matemática): Cero castigo
+       ciego de 30m. Bloquea atrapar un 3.er cuchillo consecutivo en precios peores, pero destraba al
+       instante si el precio rompe el nivel fallido anterior o entra con confirmación matemática/estructural verificada.
     """
     if allow_layer2_freeroll:
         return None
@@ -299,30 +302,79 @@ def global_mt5_cross_bot_discipline_veto(
     last_close = float(last_ep.get("close_price") or 0.0)
     last_open = float(last_ep.get("open_price") or last_close)
 
-    # 1) Freno Anti-Racha: 2 Stop Loss seguidos en la misma dirección en los últimos 45m -> pausa global 30m (1800s)
+    # Umbral estructural mínimo de recuperación / retroceso por familia de activo
+    loss_span = abs(last_open - last_close)
+    if is_gold_vip_symbol(clean_sym):
+        min_reclaim = max(1.35, 0.35 * loss_span)
+    elif "JPY" in clean_sym:
+        min_reclaim = max(0.05, 0.35 * loss_span)
+    elif "BTC" in clean_sym:
+        min_reclaim = max(110.0, 0.35 * loss_span)
+    else:
+        min_reclaim = max(0.0005, 0.35 * loss_span)
+
+    # 1) Freno Global Anti-Racha (2 Stop Loss seguidos en la misma dirección):
+    #    SIN reloj ciego de 30m: bloquea atrapar un 3.er cuchillo consecutivo en precios peores,
+    #    pero DESTRABA AL INSTANTE si el precio recupera estructura real o hay confirmación verificada.
     if len(recent_45m) >= 2:
         ep_a, ep_b = recent_45m[-2], recent_45m[-1]
+        b_age = float(ep_b.get("age_sec", 99999.0))
+        b_close = float(ep_b.get("close_price") or 0.0)
+        b_open = float(ep_b.get("open_price") or b_close)
         if (
             ep_a.get("outcome") == "LOSS"
             and ep_b.get("outcome") == "LOSS"
             and ep_a.get("action") == req_dir
             and ep_b.get("action") == req_dir
-            and float(ep_b.get("age_sec", 99999.0)) < 1800.0
+            and b_age < 1800.0
         ):
-            rem_m = int((1800.0 - float(ep_b["age_sec"])) // 60) + 1
+            if b_age < 15.0:
+                return (
+                    f"Freno Global Anti-Racha MT5: estabilizando liquidación de 2 Stops en {clean_sym} {req_dir} "
+                    f"({int(15.0 - b_age)}s anti-duplicado)."
+                )
+            reclaimed_prev_entry = (entry_price >= b_open) if req_is_buy else (entry_price <= b_open)
+            reclaimed_with_proof = bool(
+                confirmation_verified
+                and (
+                    (req_is_buy and entry_price >= b_close + min_reclaim)
+                    or ((not req_is_buy) and entry_price <= b_close - min_reclaim)
+                )
+            )
+            if not (reclaimed_prev_entry or reclaimed_with_proof):
+                target_px = round((b_close + min_reclaim) if req_is_buy else (b_close - min_reclaim), 5)
+                return (
+                    f"Freno Global Anti-Racha MT5: 2 Stop Loss seguidos en {clean_sym} {req_dir}; "
+                    f"bloqueado entrar en cuchillo sin confirmación real de giro ({'>=' if req_is_buy else '<='} {target_px})."
+                )
+
+    # 2) Escudo Global Post-SL Anti-Cuchillo (SIN reloj fijo de 5m: desbloqueo inmediato por confirmación real)
+    if last_out == "LOSS" and last_dir == req_dir and last_age < 900.0:
+        if last_age < 12.0:
             return (
-                f"Freno Global Anti-Racha MT5: 2 Stop Loss seguidos en {clean_sym} {req_dir}; "
-                f"enfriamiento coordinado activo ({rem_m}m restantes) para proteger la cuenta."
+                f"Seguro Técnico Post-SL: orden recién liquidada en {clean_sym} {req_dir} hace {int(last_age)}s "
+                f"(evitando doble disparo en el mismo tick)."
+            )
+        reclaimed_structure = (
+            (entry_price >= last_close + min_reclaim)
+            if req_is_buy
+            else (entry_price <= last_close - min_reclaim)
+        )
+        confirmed_turn = bool(
+            confirmation_verified
+            and (
+                (req_is_buy and entry_price >= last_close + 0.35 * min_reclaim)
+                or ((not req_is_buy) and entry_price <= last_close - 0.35 * min_reclaim)
+            )
+        )
+        if not (reclaimed_structure or confirmed_turn):
+            req_px = round((last_close + min_reclaim) if req_is_buy else (last_close - min_reclaim), 5)
+            return (
+                f"Disciplina Global Post-SL: Stop reciente en {last_close} ({clean_sym} {req_dir}); "
+                f"esperando confirmación real de giro ({'>=' if req_is_buy else '<='} {req_px}), sin espera por reloj."
             )
 
-    # 2) Enfriamiento Global Post-SL Inmediato (5 min = 300s)
-    if last_out == "LOSS" and last_dir == req_dir and last_age < 300.0:
-        return (
-            f"Disciplina Global Post-SL: otro motor tocó Stop Loss en {clean_sym} {req_dir} hace {int(last_age)}s; "
-            f"pausa compartida activa ({int(300.0 - last_age)}s restantes)."
-        )
-
-    # 3) Escudo Global Post-TP Anti-Punta (12 min = 720s): ningún bot compra el techo que otro acaba de cobrar
+    # 3) Escudo Global Post-TP Anti-Punta (desbloqueo instantáneo apenas el precio hace pullback >= min_pb)
     if last_out == "WIN" and last_dir == req_dir and last_age < 720.0 and last_close > 0:
         move_span = abs(last_close - last_open)
         if is_gold_vip_symbol(clean_sym):

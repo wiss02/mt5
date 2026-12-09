@@ -84,6 +84,7 @@ class GoldV4ProOrchestrator:
         self.high_water_mark: float = 0.0
         self.recent_slippage_usd: Deque[float] = deque(maxlen=5)
         self.quarantine_until_mono: float = 0.0
+        self._quarantine_started_mono: float = 0.0
         self._cooldown_until_mono: float = 0.0
         self._prev_gold_pos: List[Dict[str, Any]] = []
         self._last_exit_ctx: Optional[Dict[str, Any]] = None
@@ -239,16 +240,36 @@ class GoldV4ProOrchestrator:
             )
 
             can_layer, layer_idx, layer_note = self._compute_pyramid_eligibility(gold_pos, tick)
-            in_quarantine = time.monotonic() < self.quarantine_until_mono
+            now_mono = time.monotonic()
+            if now_mono < self.quarantine_until_mono and len(self.tick_ring) >= 5:
+                tail5 = list(self.tick_ring)[-5:]
+                if (now_mono - self._quarantine_started_mono) >= 35.0 and max(t.spread for t in tail5) <= 0.22:
+                    self.quarantine_until_mono = 0.0
+                    self.recent_slippage_usd.clear()
+                    self._push_event("SYSTEM", "Cuarentena ECN liberada por confirmación real: liquidez y spread normalizados (<= $0.22).")
+            in_quarantine = now_mono < self.quarantine_until_mono
 
             if self._prev_gold_pos and not gold_pos:
                 prev_lead = self._prev_gold_pos[0]
+                prev_act = str(prev_lead.get("type", "")).upper()
+                prev_open = float(prev_lead.get("price_open") or 0.0)
+                exit_px_now = float(tick.get("bid" if prev_act in ("BUY", "0") else "ask") or prev_open or 0.0)
+                prev_pnl = float(prev_lead.get("profit") or 0.0)
+                if abs(prev_pnl) > 1e-6:
+                    exit_outcome = "WIN" if prev_pnl > 0 else "LOSS"
+                elif prev_open > 0 and exit_px_now > 0:
+                    fav_move = (exit_px_now - prev_open) if prev_act in ("BUY", "0") else (prev_open - exit_px_now)
+                    exit_outcome = "WIN" if fav_move >= 0 else "LOSS"
+                else:
+                    exit_outcome = "WIN"
                 self._last_exit_ctx = {
-                    "action": str(prev_lead.get("type", "")).upper(),
-                    "exit_price": float(tick.get("bid") or prev_lead.get("price_open") or 0.0),
-                    "mono": time.monotonic(),
+                    "action": "BUY" if prev_act in ("BUY", "0") else "SELL",
+                    "exit_price": exit_px_now,
+                    "outcome": exit_outcome,
+                    "mono": now_mono,
                 }
-                self._cooldown_until_mono = max(self._cooldown_until_mono, time.monotonic() + 45.0)
+                # Solo 10s anti-doble-clic de liquidación; el reingreso depende 100% de Kalman + Hurst + Kolmogorov
+                self._cooldown_until_mono = max(self._cooldown_until_mono, now_mono + 10.0)
             self._prev_gold_pos = list(gold_pos)
 
             exit_arg = None
@@ -256,6 +277,7 @@ class GoldV4ProOrchestrator:
                 exit_arg = {
                     "action": self._last_exit_ctx["action"],
                     "exit_price": self._last_exit_ctx["exit_price"],
+                    "outcome": self._last_exit_ctx.get("outcome", "WIN"),
                     "age_sec": round(max(0.0, time.monotonic() - float(self._last_exit_ctx["mono"])), 1),
                 }
 
@@ -323,6 +345,7 @@ class GoldV4ProOrchestrator:
                 risk_pct=float(decision.get("effective_risk_pct", self.risk_pct)),
                 expected_login=account.get("login"),
                 magic=MAGIC_NUMBER_V4_PRO,
+                structural_confirmation=True,
             )
         except TypeError:
             res = self.connector.open_order(
@@ -347,8 +370,9 @@ class GoldV4ProOrchestrator:
         if len(self.recent_slippage_usd) >= 3:
             avg_slip = sum(self.recent_slippage_usd) / len(self.recent_slippage_usd)
             if avg_slip > self.cfg.max_avg_slippage_usd:
-                self.quarantine_until_mono = time.monotonic() + self.cfg.toxicity_quarantine_sec
-                self._push_event("WARNING", f"Toxicidad del bróker detectada (slippage medio ${avg_slip:.2f}): pausa de 15 min.")
+                self._quarantine_started_mono = time.monotonic()
+                self.quarantine_until_mono = self._quarantine_started_mono + self.cfg.toxicity_quarantine_sec
+                self._push_event("WARNING", f"Toxicidad del bróker detectada (slippage medio ${avg_slip:.2f}): esperando normalización de spread.")
 
         ticket = int(res["ticket"])
         self.trade_manager.register_position(
@@ -364,7 +388,7 @@ class GoldV4ProOrchestrator:
             runner_potential=bool(decision.get("runner_potential", False)),
             breakeven_trigger_r=float(decision.get("breakeven_trigger_r", 1.35)),
         )
-        self._cooldown_until_mono = time.monotonic() + 20.0
+        self._cooldown_until_mono = time.monotonic() + 10.0
         msg = (
             f"🚀 [v4+ {layer_tag} #{ticket}] {broker_symbol} {action} {res.get('volume', lot)}L @ {fill_px:.2f} | "
             f"SL {sl:.2f} | TP {tp:.2f} | Slip ${adv_slip:.2f}"

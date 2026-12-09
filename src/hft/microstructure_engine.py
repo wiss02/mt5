@@ -1311,30 +1311,48 @@ class HFTEntryArchitect:
                             "strategy_version": eff_version,
                             "error": f"v3 Space-to-VWAP insuficiente ({dist_vwap_r:.2f}R < 1.55R).",
                         }
-                # Recarga rápida M1 tras cierre (evita re-entrar exactamente en el mismo precio agotado antes de 3 min sin tocar EMA9 M1)
+                # Recarga rápida M1 tras cierre (SIN reloj ciego: destraba de inmediato al hacer pullback/reclaim real sobre EMA9/21 M1)
                 if isinstance(last_exit_context, dict):
                     last_act = str(last_exit_context.get("action") or "").upper()
                     last_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
                     last_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
-                    if last_act == chosen_action and last_px > 0 and last_age <= 180.0:
-                        if not is_buy and entry_price <= last_px and entry_price < (ema9_m1_px - 0.35 * atr_m1):
-                            return {
-                                "success": False,
-                                "symbol": symbol,
-                                "action": chosen_action,
-                                "setup_name": setup_name,
-                                "strategy_version": eff_version,
-                                "error": "v3 Recarga M1: esperando micro-rebote a EMA9 M1 antes de repetir SELL.",
-                            }
-                        if is_buy and entry_price >= last_px and entry_price > (ema9_m1_px + 0.35 * atr_m1):
-                            return {
-                                "success": False,
-                                "symbol": symbol,
-                                "action": chosen_action,
-                                "setup_name": setup_name,
-                                "strategy_version": eff_version,
-                                "error": "v3 Recarga M1: esperando micro-pullback a EMA9 M1 antes de repetir BUY.",
-                            }
+                    last_out = str(last_exit_context.get("outcome") or "").upper()
+                    ema21_m1_px = _safe_float(liq.get("ema21_m1"), ema9_m1_px)
+                    if last_act == chosen_action and last_px > 0:
+                        if last_out == "LOSS" and last_age <= 600.0:
+                            sweep_turn = str(liq.get("micro_sweep", "NONE")) == ("BULLISH_SWEEP" if is_buy else "BEARISH_SWEEP")
+                            reclaimed_v3 = (
+                                (is_buy and (entry_price > ema21_m1_px or (sweep_turn and entry_price >= ema9_m1_px)) and liq.get("m1_closed_bull") and delta_now >= 15.0)
+                                or ((not is_buy) and (entry_price < ema21_m1_px or (sweep_turn and entry_price <= ema9_m1_px)) and liq.get("m1_closed_bear") and delta_now <= -15.0)
+                            )
+                            if last_age < 10.0 or not reclaimed_v3:
+                                return {
+                                    "success": False,
+                                    "symbol": symbol,
+                                    "action": chosen_action,
+                                    "setup_name": setup_name,
+                                    "strategy_version": eff_version,
+                                    "error": "v3 Anti-Cuchillo Post-SL: esperando confirmación real de giro M1 + flujo agresor >= 15%.",
+                                }
+                        elif last_age <= 180.0:
+                            if not is_buy and entry_price <= last_px and entry_price < (ema9_m1_px - 0.35 * atr_m1):
+                                return {
+                                    "success": False,
+                                    "symbol": symbol,
+                                    "action": chosen_action,
+                                    "setup_name": setup_name,
+                                    "strategy_version": eff_version,
+                                    "error": "v3 Recarga M1: esperando micro-rebote a EMA9 M1 antes de repetir SELL.",
+                                }
+                            if is_buy and entry_price >= last_px and entry_price > (ema9_m1_px + 0.35 * atr_m1):
+                                return {
+                                    "success": False,
+                                    "symbol": symbol,
+                                    "action": chosen_action,
+                                    "setup_name": setup_name,
+                                    "strategy_version": eff_version,
+                                    "error": "v3 Recarga M1: esperando micro-pullback a EMA9 M1 antes de repetir BUY.",
+                                }
 
         if eff_version == "v2" and req_action is None and is_gold_symbol(symbol):
             ema21_m5_px = _safe_float(liq.get("ema21_m5"))
@@ -1389,12 +1407,14 @@ class HFTEntryArchitect:
                 last_out = str(last_exit_context.get("outcome") or "").upper()
                 ema21_m1_px = _safe_float(liq.get("ema21_m1"), ema9_m1_px)
                 if last_act == chosen_action and last_px > 0:
-                    # 3A) Tras Stop Loss (< 10 min): prohibido volver a comprar/vender contra el cuchillo a los 5 segundos
+                    # 3A) Tras Stop Loss (< 10 min): SIN reloj ciego de 4m -> destraba AL INSTANTE cuando cierra vela M1 recuperando EMA21 M1 (o barrido + EMA9) + flujo >= 16%
                     if last_out == "LOSS" and last_age <= 600.0:
-                        reclaimed = (is_buy and entry_price > ema21_m1_px and liq.get("m1_closed_bull")) or (
-                            (not is_buy) and entry_price < ema21_m1_px and liq.get("m1_closed_bear")
+                        sweep_turn = str(liq.get("micro_sweep", "NONE")) == ("BULLISH_SWEEP" if is_buy else "BEARISH_SWEEP")
+                        reclaimed = (
+                            (is_buy and (entry_price > ema21_m1_px or (sweep_turn and entry_price >= ema9_m1_px)) and liq.get("m1_closed_bull") and delta_now >= 16.0)
+                            or ((not is_buy) and (entry_price < ema21_m1_px or (sweep_turn and entry_price <= ema9_m1_px)) and liq.get("m1_closed_bear") and delta_now <= -16.0)
                         )
-                        if last_age <= 240.0 or not reclaimed:
+                        if last_age < 12.0 or not reclaimed:
                             return {
                                 "success": False,
                                 "symbol": symbol,
@@ -1402,7 +1422,7 @@ class HFTEntryArchitect:
                                 "setup_name": setup_name,
                                 "strategy_version": eff_version,
                                 "error": (
-                                    f"Modo v2 Anti-Cuchillo Post-SL ({int(last_age)}s): esperando giro real confirmado sobre EMA21 M1 ({ema21_m1_px:.2f})."
+                                    f"Modo v2 Anti-Cuchillo Post-SL ({int(last_age)}s): esperando giro real confirmado sobre EMA21 M1 ({ema21_m1_px:.2f}) + flujo >= 16%."
                                 ),
                             }
                     # 3B) Tras Ganancia / TP (< 15 min): prohibido recomprar en la punta del techo recién cobrado (usa EMA21 M1 + descuento real >= 0.28 ATR_M5)

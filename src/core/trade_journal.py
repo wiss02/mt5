@@ -896,13 +896,17 @@ class TradeJournal:
         account_login: Optional[int] = None,
         account_mode: Optional[str] = None,
         now_dt: Optional[datetime] = None,
+        *,
+        confirmation_context: Optional[Dict[str, Any]] = None,
     ) -> tuple[bool, str]:
         """
-        Escudo Determinista Anti-Revancha y Post-Cierre por Símbolo y Dirección:
-        1. Cualquier cierre reciente en la misma dirección (< 15 min): exige esperar nueva vela M15 limpia.
-        2. 1 Stop Loss (LOSS_SL) reciente en el mismo activo y dirección (< 45 min): bloquea re-entrada impulsiva.
-        3. 2+ Stop Loss (LOSS_SL) consecutivos hoy en el mismo activo y dirección (< 240 min / 4h):
-           activa Cortacircuitos de Símbolo para impedir sangrías como 3 ventas seguidas contra un squeeze.
+        Escudo Determinista Anti-Revancha y Post-Cierre con DESBLOQUEO PURO POR CONFIRMACIÓN:
+        - Sin `confirmation_context` (re-entrada ciega sin prueba nueva): mantiene escudos anti-revancha.
+        - Con `confirmation_context` (confirmación real de precio/estructura):
+          * Seguro técnico anti-doble-clic de 12 segundos.
+          * Post-Ganancia / Break-Even: destraba AL INSTANTE (0 espera por reloj) si hay pullback / estructura válida.
+          * Post-1-SL (`LOSS_SL`): destraba AL INSTANTE (sin esperar 45m) si `structural_reclaim` confirma giro real.
+          * Post-2+-SLs (`consec_losses >= 2`): destraba AL INSTANTE (sin esperar 4h) si `high_certainty_reversal` confirma cambio estructural fuerte.
         """
         ref = now_dt or datetime.now()
         day_start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -921,7 +925,7 @@ class TradeJournal:
             params.append(str(account_mode).upper())
 
         sql = f"""
-            SELECT symbol, action, outcome, close_time, profit
+            SELECT symbol, action, outcome, close_time, profit, entry_price, exit_price
             FROM trade_episodes
             WHERE {' AND '.join(where_parts)}
             ORDER BY close_time DESC
@@ -939,13 +943,43 @@ class TradeJournal:
         if not same_dir_rows:
             return True, "OK"
 
-        last_sym, _, last_outcome, last_close_dt, _ = same_dir_rows[0]
+        last_sym, _, last_outcome, last_close_dt, _, last_entry_px, last_exit_px = same_dir_rows[0]
         if not isinstance(last_close_dt, datetime):
             return True, "OK"
 
-        elapsed_min = (ref - last_close_dt).total_seconds() / 60.0
+        elapsed_sec = (ref - last_close_dt).total_seconds()
+        elapsed_min = elapsed_sec / 60.0
         if elapsed_min < 0:
             return True, "OK"
+
+        if elapsed_sec < 12.0:
+            return (
+                False,
+                f"Seguro Técnico Anti-Duplicado: {last_sym} {act_u} cerró hace {int(max(0, elapsed_sec))}s.",
+            )
+
+        ctx = confirmation_context if isinstance(confirmation_context, dict) else {}
+        entry_px = float(ctx.get("entry_price") or 0.0)
+        prev_exit = float(last_exit_px or 0.0)
+        prev_entry = float(last_entry_px or prev_exit)
+        span = abs(prev_exit - prev_entry)
+
+        is_buy = act_u == "BUY"
+        price_pulled_back = bool(ctx.get("pulled_back_or_fresh", False))
+        price_reclaimed_sl = bool(ctx.get("structural_reclaim", False))
+        high_certainty_turn = bool(ctx.get("high_certainty_reversal", False))
+
+        if entry_px > 0 and prev_exit > 0:
+            min_step = 1.35 if "XAU" in target_group else (0.05 if "JPY" in target_group else (110.0 if "BTC" in target_group else 0.0005))
+            eff_pb = max(min_step, 0.28 * span)
+            if (is_buy and entry_px <= prev_exit - eff_pb) or ((not is_buy) and entry_px >= prev_exit + eff_pb):
+                price_pulled_back = True
+            if (is_buy and entry_px >= prev_exit + min_step) or ((not is_buy) and entry_px <= prev_exit - min_step):
+                if ctx.get("confirmed_signal"):
+                    price_reclaimed_sl = True
+            if (is_buy and entry_px >= prev_entry) or ((not is_buy) and entry_px <= prev_entry):
+                if ctx.get("confirmed_signal") and float(ctx.get("score") or 0.0) >= 86.0:
+                    high_certainty_turn = True
 
         # Contar racha consecutiva de LOSS_SL hoy en este símbolo y dirección
         consec_losses = 0
@@ -956,27 +990,33 @@ class TradeJournal:
                 break
 
         if consec_losses >= 2 and elapsed_min < 240.0:
+            if high_certainty_turn:
+                return True, "OK (Desbloqueado por Confirmación Estructural de Alta Certeza)"
             rem = int(240.0 - elapsed_min)
             return (
                 False,
                 f"Cortacircuitos Anti-Sangría: {consec_losses} Stops consecutivos hoy en {target_group} {act_u}. "
-                f"Dirección bloqueada ({rem}m restantes de 4h) para no insistir contra la tendencia.",
+                f"Bloqueado mientras no exista confirmación estructural real de giro ({rem}m ventana activa).",
             )
 
         if str(last_outcome or "").upper() == "LOSS_SL" and elapsed_min < 45.0:
+            if price_reclaimed_sl or high_certainty_turn:
+                return True, "OK (Desbloqueado por Confirmación Estructural Post-SL)"
             rem = int(45.0 - elapsed_min)
             return (
                 False,
-                f"Enfriamiento Anti-Revancha: Stop reciente en {last_sym} {act_u} hace {int(elapsed_min)}m "
-                f"(esperando {rem}m más para nueva estructura limpia).",
+                f"Escudo Anti-Revancha Post-SL: Stop reciente en {last_sym} {act_u} hace {int(elapsed_min)}m "
+                f"(esperando confirmación estructural real de giro; ventana {rem}m).",
             )
 
         if elapsed_min < 15.0:
+            if price_pulled_back or bool(ctx.get("confirmed_signal")):
+                return True, "OK (Desbloqueado por Pullback / Confirmación Real)"
             rem = max(1, int(15.0 - elapsed_min))
             return (
                 False,
-                f"Enfriamiento Post-Cierre: {last_sym} {act_u} cerró hace {int(elapsed_min)}m "
-                f"(esperando {rem}m para cierre de vela M15 fresca).",
+                f"Escudo Post-Cierre: {last_sym} {act_u} cerró hace {int(elapsed_min)}m "
+                f"(esperando pullback a valor o nueva estructura confirmada; {rem}m).",
             )
 
         return True, "OK"

@@ -381,19 +381,73 @@ class FomcEventReactorAndRealShieldsTests(unittest.TestCase):
         )
         self.assertIsNone(ok_pb)
 
-        # 2) 2 Stop Loss seguidos en BUY -> Freno Global Anti-Racha de 30m para TODOS los bots
+        # 2) 2 Stop Loss seguidos en BUY:
+        #    a) Sin confirmación (precio aún abajo en 3768.0 < 3772.0) -> BLOQUEADO (evita 3.er cuchillo)
         veto_streak = global_mt5_cross_bot_discipline_veto(
             "XAUUSD.pc",
             "BUY",
-            3770.0,
+            3768.0,
             account_currency="USC",
             closed_episodes=[
                 {"position_id": 2, "action": "BUY", "open_price": 3775.0, "close_price": 3770.0, "age_sec": 900.0, "outcome": "LOSS", "close_ts": 200},
-                {"position_id": 3, "action": "BUY", "open_price": 3772.0, "close_price": 3767.0, "age_sec": 400.0, "outcome": "LOSS", "close_ts": 700},
+                {"position_id": 3, "action": "BUY", "open_price": 3772.0, "close_price": 3767.0, "age_sec": 45.0, "outcome": "LOSS", "close_ts": 700},
             ],
         )
         self.assertIsNotNone(veto_streak)
         self.assertIn("Freno Global Anti-Racha", veto_streak)
+
+        #    b) Con confirmación matemática/estructural verificada (ej. 8040 v4+ o barrido + reclaim en 3769.20, a solo 45s) -> DESTRABA AL INSTANTE sin esperar 30m!
+        ok_confirmed_turn = global_mt5_cross_bot_discipline_veto(
+            "XAUUSD.pc",
+            "BUY",
+            3769.20,
+            account_currency="USC",
+            confirmation_verified=True,
+            closed_episodes=[
+                {"position_id": 2, "action": "BUY", "open_price": 3775.0, "close_price": 3770.0, "age_sec": 900.0, "outcome": "LOSS", "close_ts": 200},
+                {"position_id": 3, "action": "BUY", "open_price": 3772.0, "close_price": 3767.0, "age_sec": 45.0, "outcome": "LOSS", "close_ts": 700},
+            ],
+        )
+        self.assertIsNone(ok_confirmed_turn)
+
+        # 3) En HFT v2 (8020): tras un SL hace solo 35 segundos, si YA recuperó EMA21 M1 con vela cerrada y flujo >= 16%, destraba SIN esperar 4 minutos!
+        tick_reclaim = _sample_gold_tick(3779.80, 0.10)
+        liq_reclaim = {
+            "success": True,
+            "digits": 2,
+            "point": 0.01,
+            "current_price": 3779.80,
+            "m1_last_close": 3779.80,
+            "m1_closed_bull": True,
+            "ema9_m1": 3779.50,
+            "ema21_m1": 3779.00,
+            "ema21_m5": 3778.00,
+            "vwap_m1": 3778.40,
+            "atr_m1": 1.6,
+            "atr_m5": 4.2,
+            "m5_trend": "BULLISH",
+            "m5_fan_bull": True,
+            "h4_bias": "BULLISH",
+            "macro_bias": "BULLISH",
+            "eff_adx": 24.0,
+            "adx_m5": 24.0,
+            "kaufman_er_m1": 0.36,
+            "range_pos_pct": 52.0,
+            "swing_low_m1": 3776.2,
+            "swing_low_m5": 3775.8,
+            "micro_sweep": "BULLISH_SWEEP",
+            "micro_fvgs": [],
+        }
+        res_fast_unlock = self.hft_arch.design_entry(
+            symbol="XAUUSD.pc",
+            tick=tick_reclaim,
+            tick_flow={"tick_delta_pct": 20.0, "velocity_ratio": 1.3, "sustained_bull_pulses": 2},
+            liq=liq_reclaim,
+            account_summary=self.acct_usc,
+            strategy_version="v2",
+            last_exit_context={"action": "BUY", "exit_price": 3776.50, "age_sec": 35.0, "outcome": "LOSS"},
+        )
+        self.assertTrue(res_fast_unlock["success"], res_fast_unlock.get("error"))
 
     def test_cli_bridge_real_requires_86_conviction_and_enforces_claude_medium_pullback_veto(self):
         from unittest.mock import patch

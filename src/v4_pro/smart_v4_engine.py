@@ -773,24 +773,49 @@ class SmartV4Architect:
                     "plain_es": f"Veto Ornstein-Uhlenbeck: equilibrio VWAP a solo {dist_vwap_r:.2f}R (< 1.65R necesarios).",
                 }
 
-        # Recarga cinemática post-cierre (evita re-entrar agotado sin retesteo de EMA9 M1 en 180s)
+        # Recarga cinemática y precisión post-cierre (SIN relojes ciegos: desbloqueo inmediato por confirmación matemática)
         if req_dir == 0 and isinstance(last_exit_context, dict):
             l_act = str(last_exit_context.get("action") or "").upper()
             l_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
             l_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
-            if l_act == action and l_px > 0 and l_age <= 180.0:
-                if (is_buy and entry_price >= l_px and entry_price > ema9_m1 + 0.35 * atr_m1) or (
-                    (not is_buy) and entry_price <= l_px and entry_price < ema9_m1 - 0.35 * atr_m1
-                ):
-                    self.filter_counts["recarga_cinematica_post_cierre"] += 1
-                    return {
-                        "approved": False,
-                        "verdict": "HOLD",
-                        "reason_code": "recarga_cinematica_post_cierre",
-                        "wall_info": wall_info,
-                        "math_telemetry": math_telemetry,
-                        "plain_es": "Recarga cinemática: esperando apoyo en EMA9 M1 tras cobro reciente.",
-                    }
+            l_out = str(last_exit_context.get("outcome") or "").upper()
+            if l_act == action and l_px > 0:
+                if l_out == "LOSS" and l_age <= 600.0:
+                    k_fav_now = math_telemetry["kalman_vel"] * direction
+                    agg_now = _safe_float(orderflow.get("aggressor_ratio"), 0.0)
+                    m1_reclaim = (
+                        (is_buy and entry_price >= ema9_m1 and bool(liq.get("m1_closed_bull")))
+                        or ((not is_buy) and entry_price <= ema9_m1 and bool(liq.get("m1_closed_bear")))
+                    )
+                    math_turn_confirmed = bool(l_age >= 10.0 and k_fav_now >= 0.08 and agg_now >= 0.60 and (m1_reclaim or has_valid_sweep))
+                    if not math_turn_confirmed:
+                        self.filter_counts["anti_cuchillo_matematico_post_sl"] += 1
+                        return {
+                            "approved": False,
+                            "verdict": "HOLD",
+                            "reason_code": "anti_cuchillo_matematico_post_sl",
+                            "wall_info": wall_info,
+                            "math_telemetry": math_telemetry,
+                            "plain_es": (
+                                f"Precisión Matemática Post-SL: esperando inversión confirmada de velocidad Kalman "
+                                f"({math_telemetry['kalman_vel']:+.2f} $/min) + cierre M1 sobre EMA9."
+                            ),
+                        }
+                elif l_age <= 300.0:
+                    pulled_back = (
+                        (is_buy and (entry_price <= l_px - 0.15 * atr_m5 or entry_price <= ema9_m1 + 0.35 * atr_m1))
+                        or ((not is_buy) and (entry_price >= l_px + 0.15 * atr_m5 or entry_price >= ema9_m1 - 0.35 * atr_m1))
+                    )
+                    if not pulled_back:
+                        self.filter_counts["recarga_cinematica_post_cierre"] += 1
+                        return {
+                            "approved": False,
+                            "verdict": "HOLD",
+                            "reason_code": "recarga_cinematica_post_cierre",
+                            "wall_info": wall_info,
+                            "math_telemetry": math_telemetry,
+                            "plain_es": "Recarga cinemática: esperando apoyo en EMA9 M1 o descuento real tras cobro reciente.",
+                        }
 
         # 6) PRUEBA MATEMÁTICA DE PRIMERA PASADA DE KOLMOGOROV `P(tau_TP < tau_SL)` Y ESPERANZA `E[R]`
         # Usamos la velocidad de Kalman CON SIGNO REAL (sin recortar negativos) para penalizar entradas contra inercia

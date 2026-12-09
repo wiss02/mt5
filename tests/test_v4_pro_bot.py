@@ -164,6 +164,76 @@ class TestV4PlusInstitutionalPro(unittest.TestCase):
         self.assertGreater(kelly_raw, 70.0)
         self.assertEqual(alloc_bad, 0.0)
 
+    def test_v4_math_precision_unlocks_immediately_on_confirmed_kalman_reversal_after_sl(self):
+        arch = SmartV4Architect(risk_pct=2.0)
+        now = datetime.now(timezone.utc)
+        tick_usc = {
+            "symbol": "XAUUSD.pc",
+            "bid": 3751.40,
+            "ask": 3751.52,
+            "spread_pips": 1.2,
+            "digits": 2,
+            "point": 0.01,
+            "pip_size": 0.10,
+            "time": now,
+            "time_utc": now,
+            "trade_tick_size": 0.01,
+            "trade_tick_value": 1.0,
+            "trade_tick_value_loss": 1.0,
+            "volume_min": 0.01,
+            "volume_max": 100.0,
+            "volume_step": 0.01,
+        }
+        acct_usc = {"login": 22779230, "mode": "REAL", "currency": "USC", "balance": 2580.0, "equity": 2580.0, "free_margin": 2580.0, "leverage": 1000}
+        liq_base = {
+            "success": True,
+            "symbol": "XAUUSD.pc",
+            "digits": 2,
+            "point": 0.01,
+            "pip_size": 0.10,
+            "m5_trend": "BULLISH",
+            "macro_bias": "BULLISH",
+            "eff_adx": 25.5,
+            "range_pos_pct": 48.0,
+            "micro_sweep": "BULLISH_SWEEP",
+            "m1_closed_bull": False,
+            "ema9_m1": 3752.10,  # Precio aún debajo de EMA9 y sin vela alcista cerrada ni agresor suficiente
+            "ema21_m1": 3752.80,
+            "vwap_m1": 3750.0,
+            "atr_m1": 2.0,
+            "atr_m5": 5.0,
+            "micro_swing_low_5m1": 3746.8,
+            "swing_low_m1": 3746.5,
+            "micro_swing_high_5m1": 3754.0,
+            "swing_high_m1": 3755.0,
+        }
+        # 1) A los 25s de un SL, si Kalman aún cae (ema9 < ema21) y agresor es débil -> BLOQUEA cuchillo
+        dec_knife = arch.evaluate_v4_opportunity(
+            "XAUUSD.pc",
+            tick_usc,
+            {"direction": 1, "move_usd": 0.60, "efficiency": 0.60, "aggressor_ratio": 0.57, "accel_ratio": 0.90, "spread_usd": 0.12, "reason": "OK"},
+            dict(liq_base, micro_sweep="NONE"),
+            acct_usc,
+            [],
+            last_exit_context={"action": "BUY", "exit_price": 3748.0, "age_sec": 25.0, "outcome": "LOSS"},
+        )
+        self.assertFalse(dec_knife["approved"])
+        self.assertEqual(dec_knife["reason_code"], "anti_cuchillo_matematico_post_sl")
+
+        # 2) A los mismos 25s (SIN esperar 5m ni 30m), cuando Kalman vira positivo + cierra M1 sobre EMA9 + agresor >= 60% + Kolmogorov positivo -> APRUEBA ENTRADA PRECISA!
+        liq_confirmed = dict(liq_base, m1_closed_bull=True, ema9_m1=3750.90, ema21_m1=3749.70)
+        dec_precise = arch.evaluate_v4_opportunity(
+            "XAUUSD.pc",
+            tick_usc,
+            {"direction": 1, "move_usd": 0.95, "efficiency": 0.78, "aggressor_ratio": 0.72, "accel_ratio": 1.25, "spread_usd": 0.12, "reason": "OK"},
+            liq_confirmed,
+            acct_usc,
+            [],
+            last_exit_context={"action": "BUY", "exit_price": 3748.0, "age_sec": 25.0, "outcome": "LOSS"},
+        )
+        self.assertTrue(dec_precise["approved"], dec_precise.get("plain_es"))
+        self.assertGreaterEqual(dec_precise["math_telemetry"]["expected_value_r"], 0.42)
+
 
 if __name__ == "__main__":
     unittest.main()

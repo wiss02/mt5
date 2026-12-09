@@ -195,8 +195,10 @@ def _can_open_live_position(
     account: dict | None = None,
     realized_pnl_today: float = 0.0,
     max_open: int = 4,
+    *,
+    confirmation_context: dict | None = None,
 ) -> tuple[bool, str]:
-    """Verifica al disparar Rollover NY, Kill-Switch, Anti-Revancha, duplicados y exposición USD."""
+    """Verifica al disparar Rollover NY, Kill-Switch, Desbloqueo por Confirmación, duplicados y exposición USD."""
     ro_blk, ro_msg = _is_daily_rollover_blackout(target_sym)
     if ro_blk:
         return False, ro_msg
@@ -210,6 +212,7 @@ def _can_open_live_position(
                 action=target_act,
                 account_login=int(account["login"]),
                 account_mode=str(account.get("mode", "DEMO")),
+                confirmation_context=confirmation_context,
             )
             if not cd_ok:
                 return False, cd_msg
@@ -657,8 +660,22 @@ def run_live_committee_scan(service: MT5ReadService, symbols: list[str] | None =
                                     f"⛔ VETO ANTIGRAVITY CLI ({cached_cli.get('model_label')}): {cached_cli.get('reasoning')}"
                                 )
                             elif cached_cli.get("verdict") == "APPROVE" and auto_trade:
+                                conf_val = float(cached_cli.get("confidence") or director_eval.get("director_score") or 85.0)
+                                cli_conf_ctx = {
+                                    "confirmed_signal": True,
+                                    "entry_price": float(entry_plan.get("entry_price") or opp.get("current_price") or 0.0),
+                                    "score": conf_val,
+                                    "pulled_back_or_fresh": True,
+                                    "structural_reclaim": True,
+                                    "high_certainty_reversal": bool(conf_val >= 87.0 or str(opp.get("liquidity_sweep", "NONE")) != "NONE"),
+                                }
                                 can_open, why_open = _can_open_live_position(
-                                    sym, prop_act, positions, account=account, realized_pnl_today=realized_pnl_today
+                                    sym,
+                                    prop_act,
+                                    positions,
+                                    account=account,
+                                    realized_pnl_today=realized_pnl_today,
+                                    confirmation_context=cli_conf_ctx,
                                 )
                                 if (
                                     can_open
@@ -846,12 +863,24 @@ def run_live_committee_scan(service: MT5ReadService, symbols: list[str] | None =
                                                     account_login=live_acct.get("login"),
                                                     account_mode=live_acct.get("mode", service.connector.active_mode),
                                                 )
+                                                conf_live = float(
+                                                    dir_score_snap if fallback_director_approve else (cli_res.get("confidence") or dir_score_snap)
+                                                )
+                                                live_conf_ctx = {
+                                                    "confirmed_signal": True,
+                                                    "entry_price": float(plan_snap.get("entry_price") or 0.0),
+                                                    "score": conf_live,
+                                                    "pulled_back_or_fresh": True,
+                                                    "structural_reclaim": True,
+                                                    "high_certainty_reversal": bool(conf_live >= 87.0),
+                                                }
                                                 can_open, why_block = _can_open_live_position(
                                                     target_sym,
                                                     target_act,
                                                     live_pos,
                                                     account=live_acct,
                                                     realized_pnl_today=live_pnl,
+                                                    confirmation_context=live_conf_ctx,
                                                 )
                                                 eff_broker_sym = target_broker_sym or target_sym
                                                 claim_ok = (

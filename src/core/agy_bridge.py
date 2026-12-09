@@ -147,6 +147,7 @@ class AgyCLIBridge:
         self._cli_version: Optional[str] = None
         self._in_flight_keys: set[tuple[str, str, str]] = set()
         self._cooldown_map: Dict[tuple[str, str, str], float] = {}
+        self._last_dossier_sig: Dict[tuple[str, str, str], tuple[Any, ...]] = {}
         self._verdict_cache: Dict[str | tuple[str, str, str], Dict[str, Any]] = {}
         self._detect_binary()
 
@@ -683,6 +684,14 @@ class AgyCLIBridge:
         key = (account_context, broker_symbol, action.upper())
         submitted_at = time.monotonic()
 
+        dos_dict = dossier if isinstance(dossier, dict) else {}
+        liq_dict = dos_dict.get("liquidity_and_regime") if isinstance(dos_dict.get("liquidity_and_regime"), dict) else {}
+        cur_sig = (
+            bool(dos_dict.get("structure_change")),
+            str(liq_dict.get("liquidity_sweep") or dos_dict.get("liquidity_sweep") or ""),
+            round(float(dos_dict.get("dist_ema21_atr") or 0.0), 1) if dos_dict.get("dist_ema21_atr") is not None else None,
+        )
+
         with self._cache_lock:
             self._cooldown_map = {
                 scope: last for scope, last in self._cooldown_map.items()
@@ -693,11 +702,30 @@ class AgyCLIBridge:
                 if isinstance(scope, str) or submitted_at - verdict["_epoch"] <= self.TRIGGER_MAX_AGE_SEC
             }
             last_ts = self._cooldown_map.get(key)
+            prev_sig = self._last_dossier_sig.get(key)
+            prev_verdict = (self._verdict_cache.get(key) or {}).get("verdict")
+            has_new_structural_confirmation = bool(
+                dos_dict
+                and prev_sig is not None
+                and cur_sig != prev_sig
+                and prev_verdict == "VETO"
+                and (
+                    bool(dos_dict.get("structure_change"))
+                    or (cur_sig[1] not in ("", "NONE") and cur_sig[1] != prev_sig[1])
+                    or (
+                        cur_sig[2] is not None
+                        and prev_sig[2] is not None
+                        and abs(float(cur_sig[2]) - float(prev_sig[2])) >= 0.45
+                    )
+                )
+            )
             if last_ts is not None and submitted_at - last_ts < cooldown_sec:
-                return False
+                if not (has_new_structural_confirmation and (submitted_at - last_ts) >= 25.0):
+                    return False
             if key in self._in_flight_keys:
                 return False
             self._in_flight_keys.add(key)
+            self._last_dossier_sig[key] = cur_sig
 
         def _worker() -> None:
             try:

@@ -465,6 +465,7 @@ class MT5Connector:
         risk_pct: float = 2.0,
         expected_login: Optional[int] = None,
         magic: int = MAGIC_NUMBER,
+        structural_confirmation: bool = False,
     ) -> Dict[str, Any]:
         """
         Ejecuta una orden a mercado (BUY o SELL) con SL y TP, probando automáticamente
@@ -545,6 +546,12 @@ class MT5Connector:
                 if dup_veto:
                     return {"success": False, "error": dup_veto}
                 if getattr(account, "login", None) == getattr(mt5.account_info(), "login", object()):
+                    cmt_up = str(comment or "").upper()
+                    has_math_or_struct_proof = bool(
+                        structural_confirmation
+                        or magic == MAGIC_NUMBER_V4_PRO
+                        or cmt_up.startswith(("V4P-", "CLI-"))
+                    )
                     disc_veto = global_mt5_cross_bot_discipline_veto(
                         symbol,
                         action,
@@ -552,6 +559,7 @@ class MT5Connector:
                         broker_anchor_ts=int(getattr(tick, "time", 0) or 0) if tick else None,
                         account_currency=str(getattr(account, "currency", "USD") or "USD"),
                         allow_layer2_freeroll=is_v4_l2,
+                        confirmation_verified=has_math_or_struct_proof,
                     )
                     if disc_veto:
                         return {"success": False, "error": disc_veto}
