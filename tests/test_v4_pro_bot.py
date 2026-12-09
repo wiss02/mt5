@@ -234,6 +234,22 @@ class TestV4PlusInstitutionalPro(unittest.TestCase):
         self.assertTrue(dec_precise["approved"], dec_precise.get("plain_es"))
         self.assertGreaterEqual(dec_precise["math_telemetry"]["expected_value_r"], 0.42)
 
+        # 3) Escudo FOMC de 0ms en GoldV4ProOrchestrator: bloquea 1 min antes del impacto, destraba a los +2.5m con spread limpio
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = GoldV4ProOrchestrator(state_file=Path(tmp) / "s2.json", managed_file=Path(tmp) / "m2.json")
+            orch.macro_snapshot = {"news": {"high_impact_events": [{"title": "Federal Funds Rate", "minutes_to_event": 1.2}]}}
+            blk_pre, msg_pre, prot_title = orch.check_macro_shock_gate({"bid": 3780.00, "ask": 3780.12})
+            self.assertTrue(blk_pre)
+            self.assertIn("Federal Funds Rate", msg_pre)
+            self.assertEqual(prot_title, "Federal Funds Rate")
+
+            orch.macro_snapshot = {"news": {"high_impact_events": [{"title": "Federal Funds Rate", "minutes_to_event": -2.5}]}}
+            blk_post_clean, _, _ = orch.check_macro_shock_gate({"bid": 3780.00, "ask": 3780.15})
+            self.assertFalse(blk_post_clean)
+
+            blk_post_wide, _, _ = orch.check_macro_shock_gate({"bid": 3780.00, "ask": 3780.40})
+            self.assertTrue(blk_post_wide)
+
 
 if __name__ == "__main__":
     unittest.main()

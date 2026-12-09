@@ -43,6 +43,12 @@ from src.v4_pro.smart_v4_engine import (
 ROOT = Path(__file__).resolve().parents[2]
 V4P_STATE_FILE = ROOT / "data" / "v4_pro_state.json"
 V4P_MANAGED_FILE = ROOT / "data" / "v4_pro_managed.json"
+MAIN_STATE_FILE = ROOT / "data" / "live_state.json"
+
+try:
+    from src.core.macro_news_engine import MacroNewsEngine
+except Exception:
+    MacroNewsEngine = None
 
 
 def _json_clean(val: Any) -> Any:
@@ -89,6 +95,8 @@ class GoldV4ProOrchestrator:
         self._prev_gold_pos: List[Dict[str, Any]] = []
         self._last_exit_ctx: Optional[Dict[str, Any]] = None
         self._last_tick_key: Tuple[float, float] = (0.0, 0.0)
+        self.macro_snapshot: Dict[str, Any] = self._load_cached_macro()
+        self._last_macro_refresh_mono: float = 0.0
 
         self.last_orderflow: Dict[str, Any] = {}
         self.last_microstructure: Dict[str, Any] = {}
@@ -101,6 +109,52 @@ class GoldV4ProOrchestrator:
 
         self._stop_event = threading.Event()
         self._threads: List[threading.Thread] = []
+
+    @staticmethod
+    def _load_cached_macro() -> Dict[str, Any]:
+        for cand in (MAIN_STATE_FILE, ROOT / "data" / "macro_sniper_state.json"):
+            try:
+                if cand.exists():
+                    data = json.loads(cand.read_text(encoding="utf-8"))
+                    snap = data.get("macro_snapshot") if isinstance(data, dict) else None
+                    if isinstance(snap, dict) and snap:
+                        return snap
+            except Exception:
+                pass
+        return {}
+
+    def check_macro_shock_gate(self, tick: Dict[str, Any]) -> Tuple[bool, str, Optional[str]]:
+        """
+        Escudo de 0ms contra gap instantáneo de FOMC/CPI (-4m a +2m) y protección de ganancias (<= 3.5m):
+        - Congela nuevas aperturas SOLO en [-2.0m, +4.0m] del impacto (y exige spread <= $0.225 en [-10m, 0m]).
+        - Pasados los primeros 2 min (+2:01 post-noticia) con spread normal, 8040 queda 100% libre para cazar con Kalman + Kolmogorov.
+        """
+        high_evs = ((self.macro_snapshot or {}).get("news") or {}).get("high_impact_events") or []
+        spread_usd = max(0.0, float(tick.get("ask", 0.0) or 0.0) - float(tick.get("bid", 0.0) or 0.0))
+        protect_title: Optional[str] = None
+        for ev in high_evs:
+            if not isinstance(ev, dict):
+                continue
+            try:
+                m_ev = float(ev.get("minutes_to_event"))
+            except (TypeError, ValueError):
+                continue
+            title = str(ev.get("title") or "Evento Macro USD")
+            if 0.0 < m_ev <= 3.5:
+                protect_title = title
+            if -2.0 <= m_ev <= 4.0:
+                return (
+                    True,
+                    f"Escudo Impacto Macro v4+ ({title}, {m_ev:+.1f}m): protegiendo contra gap inicial; listo para disparar tras +2.0m con spread limpio.",
+                    protect_title,
+                )
+            if -10.0 <= m_ev < -2.0 and spread_usd > 0.225:
+                return (
+                    True,
+                    f"Escudo Spread Post-Noticia v4+ ({title}): spread actual ${spread_usd:.2f} > $0.225; esperando normalización.",
+                    protect_title,
+                )
+        return False, "", protect_title
 
     def _push_event(self, level: str, msg: str) -> None:
         self.recent_events.insert(0, {"timestamp": datetime.now().strftime("%H:%M:%S"), "level": level, "message": msg})
@@ -299,6 +353,36 @@ class GoldV4ProOrchestrator:
             decision["pyramid_note"] = layer_note
             decision["hwm_drawdown_pct"] = round(hwm_dd, 2)
 
+            macro_blk, macro_msg, protect_ev_title = self.check_macro_shock_gate(tick)
+            if protect_ev_title and gold_pos:
+                for gp in gold_pos:
+                    if int(gp.get("magic") or 0) != MAGIC_NUMBER_V4_PRO:
+                        continue
+                    p_open = float(gp.get("price_open") or 0.0)
+                    p_sl = float(gp.get("sl") or 0.0)
+                    p_tp = float(gp.get("tp") or 0.0)
+                    p_buy = str(gp.get("type", "")).upper() in ("BUY", "COMPRA", "0")
+                    cur_px = float(tick.get("bid" if p_buy else "ask") or gp.get("current_price") or 0.0)
+                    init_r = abs(p_open - p_sl) if (p_open > 0 and p_sl > 0) else 0.0
+                    fav_r = (((cur_px - p_open) if p_buy else (p_open - cur_px)) / init_r) if init_r > 0 else 0.0
+                    already_safe = (p_sl >= p_open) if p_buy else (0 < p_sl <= p_open)
+                    if fav_r >= 0.55 and not already_safe:
+                        safe_sl = round(p_open + (0.15 * init_r if p_buy else -0.15 * init_r), int(tick.get("digits", 2)))
+                        if self.connector.modify_position(int(gp["ticket"]), sl=safe_sl, tp=p_tp):
+                            self._push_event(
+                                "GUARDIAN",
+                                f"🛡️ [v4+ ESCUDO PRE-NOTICIA] #{gp['ticket']} asegurado en Break-Even ({safe_sl}) antes de {protect_ev_title}.",
+                            )
+
+            if macro_blk and forced_action is None and decision.get("approved"):
+                decision = dict(
+                    decision,
+                    approved=False,
+                    verdict="HOLD",
+                    reason_code="escudo_impacto_macro_v4",
+                    plain_es=macro_msg,
+                )
+
             self.last_orderflow = orderflow
             self.last_microstructure = liq
             self.last_decision = decision
@@ -307,7 +391,7 @@ class GoldV4ProOrchestrator:
 
             should_auto = self.auto_trade if auto_execute is None else bool(auto_execute)
             execution = None
-            if should_auto and forced_action is None and decision.get("approved") and can_layer:
+            if should_auto and forced_action is None and decision.get("approved") and can_layer and not macro_blk:
                 ro_blk, ro_msg = _is_daily_rollover_blackout(broker_sym)
                 if not ro_blk and time.monotonic() >= self._cooldown_until_mono:
                     # En Capa 2 exigir que apunte en la MISMA dirección que la Capa 1
@@ -555,8 +639,22 @@ class GoldV4ProOrchestrator:
                 logging.exception("Error en lazo de ticks v4+")
 
     def _eval_loop(self) -> None:
+        macro_engine = MacroNewsEngine() if MacroNewsEngine is not None else None
         while not self._stop_event.wait(0.50):
             try:
+                now_m = time.monotonic()
+                if now_m - self._last_macro_refresh_mono >= 45.0:
+                    self._last_macro_refresh_mono = now_m
+                    cached = self._load_cached_macro()
+                    if cached:
+                        self.macro_snapshot = cached
+                    if macro_engine is not None:
+                        try:
+                            fresh = macro_engine.get_macro_snapshot("XAUUSD")
+                            if isinstance(fresh, dict) and fresh:
+                                self.macro_snapshot = fresh
+                        except Exception:
+                            pass
                 if self.connector.is_connected:
                     self.scan_and_evaluate()
             except Exception:

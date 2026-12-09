@@ -4,10 +4,13 @@ Soporta alternar entre cuenta DEMO (Metatrader-2) y cuenta REAL (MetaTrader 5),
 lectura de datos en vivo y ejecución robusta de órdenes compatible con modos FOK, IOC y RETURN.
 """
 
+from contextlib import contextmanager
 import ctypes
 import ctypes.wintypes as wt
+import json
 import math
 import os
+from pathlib import Path
 import subprocess
 from threading import Lock
 import time
@@ -17,6 +20,11 @@ from decimal import Decimal
 import pandas as pd
 import MetaTrader5 as mt5
 from src.core.market_clock import feed_offset, quote_freshness
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
 
 TERMINAL_CONFIGS = {
     "DEMO": {
@@ -46,6 +54,141 @@ MAGIC_NUMBER_HFT = 998899  # Identificador exclusivo de Nexus HFT Gold Turbo (80
 MAGIC_NUMBER_MACRO_SNIPER = 998910  # Identificador exclusivo del Bot Francotirador Macro Oro (8030)
 MAGIC_NUMBER_V4_PRO = 998920  # Identificador exclusivo de Nexus Gold v4+ Institutional Pro (8040)
 _ORDER_LOCK = Lock()
+_ROOT_DIR = Path(__file__).resolve().parents[2]
+_GLOBAL_ORDER_LOCK_FILE = _ROOT_DIR / "data" / "mt5_global_order.lock"
+_GLOBAL_LAST_FILL_FILE = _ROOT_DIR / "data" / "mt5_last_fill.json"
+
+
+@contextmanager
+def _interprocess_mt5_order_lock():
+    """
+    Mutex atómico de doble nivel (Hilos + Procesos SO Windows) para sincronizar 8000, 8020, 8030 y 8040
+    a 20 Hz e impedir que dos procesos Python independientes disparen `mt5.order_send` en el mismo milisegundo.
+    """
+    with _ORDER_LOCK:
+        fh = None
+        locked_os = False
+        try:
+            _GLOBAL_ORDER_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(_GLOBAL_ORDER_LOCK_FILE, "a+b")
+            fh.seek(0)
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            if msvcrt is not None:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                locked_os = True
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    if locked_os and msvcrt is not None:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except Exception:
+                    pass
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+
+
+def _is_genuine_live_mt5_session(account: Any) -> bool:
+    try:
+        ti = mt5.terminal_info()
+        return (
+            ti is not None
+            and type(getattr(ti, "connected", None)) is bool
+            and bool(getattr(ti, "connected", False))
+            and account is not None
+            and type(getattr(account, "login", None)) is int
+        )
+    except Exception:
+        return False
+
+
+def check_interprocess_same_tick_collision(
+    *,
+    login: int,
+    clean_symbol: str,
+    action: str,
+    live_price: float,
+    caller_magic: int,
+    allow_layer2_freeroll: bool = False,
+    ledger_path: Optional[Path] = None,
+    now_epoch: Optional[float] = None,
+) -> Optional[str]:
+    """
+    Evita colisión de milisegundos entre procesos 20 Hz (ej. 8020 y 8040 disparando en el mismo tick
+    antes de que el servidor ECN del bróker refleje la 1.ª posición en `mt5.positions_get()`).
+    """
+    if allow_layer2_freeroll:
+        return None
+    target_file = Path(ledger_path) if ledger_path is not None else _GLOBAL_LAST_FILL_FILE
+    if not target_file.exists():
+        return None
+    try:
+        rec = json.loads(target_file.read_text(encoding="utf-8"))
+        if not isinstance(rec, dict):
+            return None
+        if int(rec.get("login") or 0) != int(login):
+            return None
+        if str(rec.get("clean_symbol") or "").upper() != str(clean_symbol or "").upper():
+            return None
+        now_t = float(now_epoch if now_epoch is not None else time.time())
+        age_sec = now_t - float(rec.get("epoch_ts") or 0.0)
+        if age_sec < 0.0 or age_sec > 4.0:
+            return None
+        prev_act = str(rec.get("action") or "").upper()
+        req_act = str(action or "").upper()
+        prev_px = float(rec.get("price") or 0.0)
+        prev_magic = int(rec.get("magic") or 0)
+        if prev_act != req_act:
+            return (
+                f"Sincronización Multi-Proceso 20Hz: motor #{prev_magic} acaba de abrir {clean_symbol} {prev_act} "
+                f"hace {int(age_sec * 1000)}ms; conflicto direccional bloqueado."
+            )
+        is_gold = "XAU" in clean_symbol.upper() or "GOLD" in clean_symbol.upper()
+        if is_gold and prev_magic != int(caller_magic) and prev_px > 0 and live_price > 0:
+            fav_adv = (live_price - prev_px) if req_act == "BUY" else (prev_px - live_price)
+            if fav_adv >= 1.20:
+                return None
+        return (
+            f"Sincronización Multi-Proceso 20Hz: motor #{prev_magic} acaba de abrir {clean_symbol} {req_act} "
+            f"@ {prev_px} hace {int(age_sec * 1000)}ms; evitando doble disparo en el mismo tick."
+        )
+    except Exception:
+        return None
+
+
+def record_interprocess_fill(
+    *,
+    login: int,
+    clean_symbol: str,
+    action: str,
+    price: float,
+    magic: int,
+    ledger_path: Optional[Path] = None,
+    now_epoch: Optional[float] = None,
+) -> None:
+    target_file = Path(ledger_path) if ledger_path is not None else _GLOBAL_LAST_FILL_FILE
+    try:
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "login": int(login),
+            "clean_symbol": str(clean_symbol).upper(),
+            "action": str(action).upper(),
+            "price": float(price),
+            "magic": int(magic),
+            "pid": os.getpid(),
+            "epoch_ts": float(now_epoch if now_epoch is not None else time.time()),
+        }
+        tmp = target_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, target_file)
+    except Exception:
+        pass
 
 
 def _tick_time_utc(tick: Any, account: Any, now: datetime) -> Optional[datetime]:
@@ -481,7 +624,7 @@ class MT5Connector:
         )
         from src.core.risk_calculator import RiskCalculator
 
-        with _ORDER_LOCK:
+        with _interprocess_mt5_order_lock():
             if not self.is_connected:
                 return {"success": False, "error": "MT5 no conectado"}
 
@@ -545,6 +688,19 @@ class MT5Connector:
                 )
                 if dup_veto:
                     return {"success": False, "error": dup_veto}
+                clean_sym_ip = RiskGuardian._clean_base_symbol(symbol)
+                live_mt5_session = _is_genuine_live_mt5_session(account)
+                if live_mt5_session:
+                    ip_veto = check_interprocess_same_tick_collision(
+                        login=int(account.login),
+                        clean_symbol=clean_sym_ip,
+                        action=action,
+                        live_price=live_ref_px,
+                        caller_magic=int(magic),
+                        allow_layer2_freeroll=is_v4_l2,
+                    )
+                    if ip_veto:
+                        return {"success": False, "error": ip_veto}
                 if getattr(account, "login", None) == getattr(mt5.account_info(), "login", object()):
                     cmt_up = str(comment or "").upper()
                     has_math_or_struct_proof = bool(
@@ -612,6 +768,10 @@ class MT5Connector:
                 except ValueError as error:
                     return {"success": False, "error": str(error)}
 
+                is_fast_gold = (
+                    int(magic) in (MAGIC_NUMBER_HFT, MAGIC_NUMBER_V4_PRO)
+                    and ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
+                )
                 request = {
                     "action": mt5.TRADE_ACTION_DEAL,
                     "symbol": symbol,
@@ -620,7 +780,7 @@ class MT5Connector:
                     "price": price,
                     "sl": actual_sl,
                     "tp": actual_tp,
-                    "deviation": 30,
+                    "deviation": 22 if is_fast_gold else 30,
                     "magic": int(magic),
                     "comment": str(comment)[:31],
                     "type_time": mt5.ORDER_TIME_GTC,
@@ -628,11 +788,20 @@ class MT5Connector:
                 }
                 result = mt5.order_send(request)
                 if result is not None and result.retcode in (mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_DONE_PARTIAL):
+                    filled_px = float(result.price or price)
+                    if live_mt5_session:
+                        record_interprocess_fill(
+                            login=int(account.login),
+                            clean_symbol=clean_sym_ip,
+                            action=action,
+                            price=filled_px,
+                            magic=int(magic),
+                        )
                     return {
                         "success": True,
                         "ticket": result.order,
                         "volume": result.volume,
-                        "price": result.price or price,
+                        "price": filled_px,
                         "sl": actual_sl,
                         "tp": actual_tp,
                         "comment": comment,

@@ -535,6 +535,98 @@ class FomcEventReactorAndRealShieldsTests(unittest.TestCase):
         self.assertFalse(res["approved"])
         self.assertIn("Anti-Serrucho", " | ".join(res["veto_reasons"]))
 
+    def test_interprocess_20hz_collision_guard_and_v3_post_tp_anti_roof(self):
+        import tempfile
+        from pathlib import Path
+        from src.core.mt5_connector import (
+            MAGIC_NUMBER_HFT,
+            MAGIC_NUMBER_V4_PRO,
+            check_interprocess_same_tick_collision,
+            record_interprocess_fill,
+        )
+
+        # 1) Sincronización atómica 20 Hz entre procesos separados (8020 y 8040):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "mt5_last_fill.json"
+            record_interprocess_fill(
+                login=22779230,
+                clean_symbol="XAUUSD",
+                action="BUY",
+                price=3780.50,
+                magic=MAGIC_NUMBER_HFT,
+                ledger_path=ledger,
+                now_epoch=1000.0,
+            )
+            # 50 ms después al mismo precio (3780.55 < +$1.20), 8040 NO dispara duplicado en el mismo tick
+            blk_same_tick = check_interprocess_same_tick_collision(
+                login=22779230,
+                clean_symbol="XAUUSD",
+                action="BUY",
+                live_price=3780.55,
+                caller_magic=MAGIC_NUMBER_V4_PRO,
+                ledger_path=ledger,
+                now_epoch=1000.05,
+            )
+            self.assertIsNotNone(blk_same_tick)
+            self.assertIn("Sincronización Multi-Proceso 20Hz", blk_same_tick)
+
+            # Pero si ya avanzó >= +$1.20 a favor (3781.80), el 2.º Cupo VIP Oro de otro especialista queda libre
+            ok_second_vip = check_interprocess_same_tick_collision(
+                login=22779230,
+                clean_symbol="XAUUSD",
+                action="BUY",
+                live_price=3781.80,
+                caller_magic=MAGIC_NUMBER_V4_PRO,
+                ledger_path=ledger,
+                now_epoch=1001.5,
+            )
+            self.assertIsNone(ok_second_vip)
+
+        # 2) Modo v3 (20 Hz) de 8020: bloquea recomprar techo 2s después del TP incluso si el precio está 4 centavos abajo
+        hft_v3 = HFTEntryArchitect(risk_pct=2.0, strategy_version="v3")
+        tick_v3 = _sample_gold_tick(3781.08, 0.10)  # Ask = 3781.18 (< 3781.22 cobrado, pero aún en el techo!)
+        liq_v3 = {
+            "success": True,
+            "digits": 2,
+            "point": 0.01,
+            "current_price": 3781.08,
+            "m1_last_close": 3781.08,
+            "m1_closed_bull": True,
+            "m1_squeeze_bull": True,
+            "ema9_m1": 3780.85,
+            "ema21_m1": 3778.90,
+            "ema21_m5": 3777.50,
+            "vwap_m1": 3778.20,
+            "micro_vwap_30": 3778.60,
+            "vwap_zscore": 1.10,
+            "atr_m1": 1.6,
+            "atr_m5": 4.2,
+            "m5_trend": "BULLISH",
+            "m5_fan_bull": True,
+            "h4_bias": "BULLISH",
+            "macro_bias": "BULLISH",
+            "eff_adx": 25.0,
+            "adx_m5": 25.0,
+            "kaufman_er_m1": 0.38,
+            "range_pos_pct": 65.0,
+            "swing_low_m1": 3778.0,
+            "micro_swing_low_5m1": 3778.2,
+            "swing_low_m5": 3776.5,
+            "micro_sweep": "NONE",
+            "micro_fvgs": [],
+        }
+        res_v3_roof = hft_v3.design_entry(
+            symbol="XAUUSD.pc",
+            tick=tick_v3,
+            tick_flow={"tick_delta_pct": 18.0, "velocity_ratio": 1.3, "sustained_bull_pulses": 2},
+            liq=liq_v3,
+            account_summary=self.acct_usc,
+            strategy_version="v3",
+            last_exit_context={"action": "BUY", "exit_price": 3781.22, "age_sec": 2.0, "outcome": "WIN"},
+        )
+        self.assertFalse(res_v3_roof["success"])
+        self.assertIn("Anti-Punta Post-TP", res_v3_roof["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

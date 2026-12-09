@@ -387,6 +387,38 @@ class NexusHFTEngine:
             actions = self.trade_manager.monitor_and_manage(
                 self.connector, flow_by_symbol=self.last_flow_by_symbol
             )
+            # Escudo Pre-Noticia de Ganancias Flotantes (<= 3.5m antes de FOMC / CPI / Discurso Powell): asegura >= +0.55R en Break-Even
+            if gold_positions:
+                high_evs = ((self.gold_macro or {}).get("news") or {}).get("high_impact_events") or []
+                imminent_ev = None
+                for ev in high_evs:
+                    if isinstance(ev, dict):
+                        try:
+                            m_ev = float(ev.get("minutes_to_event"))
+                            if 0.0 < m_ev <= 3.5:
+                                imminent_ev = str(ev.get("title") or "Evento Macro USD")
+                                break
+                        except (TypeError, ValueError):
+                            pass
+                if imminent_ev:
+                    for gp in gold_positions:
+                        if int(gp.get("magic") or 0) != MAGIC_NUMBER_HFT:
+                            continue
+                        p_open = float(gp.get("price_open") or 0.0)
+                        p_sl = float(gp.get("sl") or 0.0)
+                        p_tp = float(gp.get("tp") or 0.0)
+                        p_buy = str(gp.get("type", "")).upper() in ("BUY", "COMPRA", "0")
+                        t_now = self.connector.get_symbol_tick(gp.get("symbol", focus_resolved)) or {}
+                        cur_px = float(t_now.get("bid" if p_buy else "ask") or gp.get("current_price") or 0.0)
+                        init_r = abs(p_open - p_sl) if (p_open > 0 and p_sl > 0) else 0.0
+                        fav_r = (((cur_px - p_open) if p_buy else (p_open - cur_px)) / init_r) if init_r > 0 else 0.0
+                        already_safe = (p_sl >= p_open) if p_buy else (0 < p_sl <= p_open)
+                        if fav_r >= 0.55 and not already_safe:
+                            safe_sl = round(p_open + (0.15 * init_r if p_buy else -0.15 * init_r), int(t_now.get("digits", 2)))
+                            if self.connector.modify_position(int(gp["ticket"]), sl=safe_sl, tp=p_tp):
+                                actions.append(
+                                    f"🛡️ [HFT ESCUDO PRE-NOTICIA] #{gp['ticket']} asegurado en Break-Even ({safe_sl}) antes de {imminent_ev}."
+                                )
             now_str = datetime.now().strftime("%H:%M:%S")
             for act in actions:
                 self.guardian_actions.insert(0, {"timestamp": now_str, "message": act})

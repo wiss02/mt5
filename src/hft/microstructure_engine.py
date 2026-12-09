@@ -1334,25 +1334,33 @@ class HFTEntryArchitect:
                                     "strategy_version": eff_version,
                                     "error": "v3 Anti-Cuchillo Post-SL: esperando confirmación real de giro M1 + flujo agresor >= 15%.",
                                 }
-                        elif last_age <= 180.0:
-                            if not is_buy and entry_price <= last_px and entry_price < (ema9_m1_px - 0.35 * atr_m1):
-                                return {
-                                    "success": False,
-                                    "symbol": symbol,
-                                    "action": chosen_action,
-                                    "setup_name": setup_name,
-                                    "strategy_version": eff_version,
-                                    "error": "v3 Recarga M1: esperando micro-rebote a EMA9 M1 antes de repetir SELL.",
-                                }
-                            if is_buy and entry_price >= last_px and entry_price > (ema9_m1_px + 0.35 * atr_m1):
-                                return {
-                                    "success": False,
-                                    "symbol": symbol,
-                                    "action": chosen_action,
-                                    "setup_name": setup_name,
-                                    "strategy_version": eff_version,
-                                    "error": "v3 Recarga M1: esperando micro-pullback a EMA9 M1 antes de repetir BUY.",
-                                }
+                        elif last_age <= 360.0:
+                            if not is_buy:
+                                pulled_back_v3 = (entry_price >= last_px + 0.18 * atr_m5) or (
+                                    entry_price >= ema9_m1_px - 0.20 * atr_m1 and entry_price > last_px + 0.08 * atr_m5
+                                )
+                                if not pulled_back_v3:
+                                    return {
+                                        "success": False,
+                                        "symbol": symbol,
+                                        "action": chosen_action,
+                                        "setup_name": setup_name,
+                                        "strategy_version": eff_version,
+                                        "error": f"v3 Recarga M1 (Anti-Punta Post-TP): prohibido re-vender piso ({entry_price:.2f} tras cobrar en {last_px:.2f}) sin micro-rebote a EMA9 M1.",
+                                    }
+                            else:
+                                pulled_back_v3 = (entry_price <= last_px - 0.18 * atr_m5) or (
+                                    entry_price <= ema9_m1_px + 0.20 * atr_m1 and entry_price < last_px - 0.08 * atr_m5
+                                )
+                                if not pulled_back_v3:
+                                    return {
+                                        "success": False,
+                                        "symbol": symbol,
+                                        "action": chosen_action,
+                                        "setup_name": setup_name,
+                                        "strategy_version": eff_version,
+                                        "error": f"v3 Recarga M1 (Anti-Punta Post-TP): prohibido re-comprar techo ({entry_price:.2f} tras cobrar en {last_px:.2f}) sin micro-pullback a EMA9 M1.",
+                                    }
 
         if eff_version == "v2" and req_action is None and is_gold_symbol(symbol):
             ema21_m5_px = _safe_float(liq.get("ema21_m5"))
