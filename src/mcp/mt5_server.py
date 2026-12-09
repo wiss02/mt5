@@ -41,7 +41,8 @@ _hft_engine = NexusHFTEngine(connector=_connector, risk_pct=2.0, auto_trade=Fals
 def _ensure_connected(mode: Optional[str] = None) -> bool:
     if mode and mode.upper() in ("DEMO", "REAL") and _connector.active_mode != mode.upper():
         return _connector.switch_account(mode.upper())
-    if not _connector.is_connected:
+    # Si el terminal se cerró por detrás, no devolver datos de cuenta "congelados": reconectar.
+    if not _connector.is_alive():
         return _connector.connect()
     return True
 

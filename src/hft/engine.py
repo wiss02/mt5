@@ -37,6 +37,7 @@ from src.core.mt5_connector import (
     MAGIC_NUMBER_HFT,
     MT5Connector,
     TERMINAL_CONFIGS,
+    auto_trade_allowed_after_attach,
     _is_terminal_process_running,
 )
 from src.core.risk_calculator import RiskCalculator
@@ -1168,6 +1169,15 @@ class NexusHFTEngine:
             t_path = TERMINAL_CONFIGS.get(cand_mode, {}).get("path")
             if t_path and _is_terminal_process_running(t_path):
                 if self.connect(cand_mode):
+                    if self.auto_trade and not auto_trade_allowed_after_attach(
+                        prev_mode, self.connector.active_mode, self.auto_trade
+                    ):
+                        self.auto_trade = False
+                        print(
+                            f"[SEGURIDAD HFT] Auto-Trade guardado en {prev_mode} pero el terminal visible es "
+                            f"{self.connector.active_mode}: se acopla en modo observación (Auto-Trade OFF).",
+                            flush=True,
+                        )
                     try:
                         self.scan_all_microstructure(auto_execute=False)
                     except Exception:

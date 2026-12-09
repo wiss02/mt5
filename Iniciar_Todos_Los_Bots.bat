@@ -1,23 +1,28 @@
 @echo off
-title Lanzador Maestro Nexus + Escuadron Oro (8000, 8010, 8020, 8030, 8040)
+title Lanzador Maestro Nexus - Guardian de Bots (8090)
 cd /d "%~dp0"
 echo ======================================================================
-echo   INICIANDO LOS 5 PANELES INDEPENDIENTES DE ANTIGRAVITY
-echo   8000: Sala Principal Nexus
-echo   8010: Radar Secundario
-echo   8020: Robot Rapido HFT Oro (v3 · 20 Hz)
-echo   8030: Robot Espia del Dolar (Lead-Lag DXY + US10Y)
-echo   8040: Robot v4+ Matematico (Kalman + Hurst + Kolmogorov)
+echo   GUARDIAN DE BOTS NEXUS (8090) - arranque independiente y auto-reinicio
+echo   8000: Sala Principal Nexus        8030: Francotirador Macro Oro
+echo   8010: Radar Secundario            8040: v4+ Quantum Math Pro
+echo   8020: HFT Oro (v1/v2/v3)          8050: Nexus Bybit v5
+echo ----------------------------------------------------------------------
+echo   - Si un bot se cae o se cuelga, el Guardian lo relanza solo.
+echo   - Los registros quedan en logs\bots\*.log
+echo   - Windows no se suspende mientras el Guardian este activo.
+echo   - Nunca toca tus ventanas de MetaTrader 5 ni cambia DEMO/REAL.
 echo ======================================================================
 echo.
 
-powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\web\app.py --port 8000' -WorkingDirectory '%~dp0' }"
-powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8010 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'scripts\radar_secundario.py' -WorkingDirectory '%~dp0' }"
-powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8020 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\hft\web_app.py --port 8020' -WorkingDirectory '%~dp0' }"
-powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8030 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\macro_sniper\web_app.py --port 8030' -WorkingDirectory '%~dp0' }"
-powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8040 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\v4_pro\web_app.py --port 8040' -WorkingDirectory '%~dp0' }"
-powershell -NoProfile -Command "if (-not (Get-NetTCPConnection -LocalPort 8050 -State Listen -ErrorAction SilentlyContinue)) { Start-Process -WindowStyle Minimized -FilePath '%~dp0.venv\Scripts\python.exe' -ArgumentList 'src\bybit_desk\web_app.py --port 8050 --auto' -WorkingDirectory '%~dp0' }"
+if not exist "%~dp0.venv\Scripts\pythonw.exe" (
+  echo [ERROR] No se encontro .venv\Scripts\pythonw.exe
+  pause
+  exit /b 1
+)
 
-echo.
-echo Listo: los 5 paneles estan corriendo de forma independiente en segundo plano.
-timeout /t 4
+start "" "%~dp0.venv\Scripts\pythonw.exe" -m src.supervisor.guardian
+timeout /t 8 /nobreak >nul
+start "" http://127.0.0.1:8090
+echo Listo: el Guardian esta vigilando los 6 paneles. Tablero: http://127.0.0.1:8090
+echo Para apagar todo usa Detener_Todos_Los_Bots.bat
+timeout /t 5

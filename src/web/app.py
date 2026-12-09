@@ -31,7 +31,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.core.mt5_connector import MAGIC_NUMBER, TIMEFRAMES, TERMINAL_CONFIGS, _is_terminal_process_running
+from src.core.mt5_connector import (
+    MAGIC_NUMBER,
+    TIMEFRAMES,
+    TERMINAL_CONFIGS,
+    _is_terminal_process_running,
+    auto_trade_allowed_after_attach,
+)
 from src.core.manual_trader import ManualTrader
 from src.core.risk_calculator import RiskCalculator
 from src.core.command_chat import load_chat_history, append_chat_message, handle_user_chat_command, feed_agent_context
@@ -1186,6 +1192,18 @@ class PanelServer(ThreadingHTTPServer):
                 t_path = TERMINAL_CONFIGS.get(cand_mode, {}).get("path")
                 if t_path and _is_terminal_process_running(t_path):
                     self.service.connect(cand_mode)
+                    attached_mode = str(getattr(self.service.connector, "active_mode", cand_mode)).upper()
+                    if (
+                        self.auto_trade_enabled
+                        and self.service.connector.is_connected
+                        and not auto_trade_allowed_after_attach(prev_mode, attached_mode, self.auto_trade_enabled)
+                    ):
+                        self.auto_trade_enabled = False
+                        print(
+                            f"[SEGURIDAD 8000] Auto-Trade guardado en {prev_mode} pero el terminal visible es "
+                            f"{attached_mode}: se acopla en modo observación (Auto-Trade OFF).",
+                            flush=True,
+                        )
                     break
         except Exception:
             pass

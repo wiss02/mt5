@@ -27,6 +27,7 @@ Estas reglas aplican permanentemente a todos los agentes, subagentes y modelos (
    - Todas las comunicaciones en la Sala de Mando y reportes al operador deben estar en **español claro** indicando qué agente y qué modelo emitieron cada argumento.
 
 ## Mapa de los 5 Paneles y Bots del Proyecto (`Iniciar_Todos_Los_Bots.bat`)
+- **`8090` (`src/supervisor/guardian.py` · `Iniciar_Todos_Los_Bots.bat` / `Detener_Todos_Los_Bots.bat`):** Guardián de Bots. Lanza los 6 paneles desacoplados, guarda sus registros en `logs/bots/*.log`, los relanza solos si se caen o se cuelgan y mantiene Windows despierto. Nunca toca `terminal64.exe` ni cambia DEMO/REAL ni el Auto-Trade. Al auto-acoplarse a MT5, un bot solo restaura el Auto-Trade si la cuenta visible es del mismo tipo (DEMO/REAL) con que se dejó activado; el modo se deduce del `trade_mode` real de la cuenta del broker.
 - **`8000` (`src/web/app.py` · `Magic #998877` · `Abrir_Nexus.bat`):** Sala Principal Multi-Activo Nexus Pro con Comité CLI (`Claude Opus 5.5` + `Gemini 4 Carbon/Neon`) y las 6 Skills.
 - **`8010` (`scripts/radar_secundario.py` · `Abrir_Radar_Secundario.bat`):** Radar Secundario de Spreads e Investigación (solo lectura desde `8000`).
 - **`8020` (`src/hft/web_app.py` · `Magic #998899` · `Abrir_Nexus_HFT.bat`):** Bot Alta Frecuencia Exclusivo Oro (`XAUUSD`) con selector en caliente `v1 (5 Hz)`, `v2 (H4 · 5 Hz)` y `v3 (Apex Quantum · 20 Hz)`.

@@ -264,6 +264,33 @@ def _get_current_desktop_name() -> str:
     return "Default"
 
 
+def detect_account_mode(account_info: Any) -> Optional[str]:
+    """
+    Devuelve "DEMO" o "REAL" según `account_info.trade_mode` del broker
+    (0 = DEMO, 1 = CONTEST, 2 = REAL). Si el dato no es un entero fiable devuelve None.
+    """
+    trade_mode = getattr(account_info, "trade_mode", None)
+    if isinstance(trade_mode, bool) or not isinstance(trade_mode, int):
+        return None
+    if trade_mode == 2:
+        return "REAL"
+    if trade_mode in (0, 1):
+        return "DEMO"
+    return None
+
+
+def auto_trade_allowed_after_attach(saved_mode: str, attached_mode: str, saved_auto_trade: bool) -> bool:
+    """
+    Regla de seguridad del auto-acople: el Auto-Trade guardado solo se restaura si el bot
+    se acopló exactamente al MISMO tipo de cuenta con el que el operador lo dejó activado.
+    Si el Auto-Trade estaba encendido en DEMO y la única ventana abierta es la REAL (o al
+    revés), el bot se conecta en modo observación y el operador debe re-activarlo a mano.
+    """
+    if not saved_auto_trade:
+        return False
+    return str(saved_mode or "").upper() == str(attached_mode or "").upper()
+
+
 def _is_terminal_process_running(terminal_path: str) -> bool:
     """Comprueba en <2ms (vía Win32 nativo y sin bloquear) si terminal64.exe ya está abierto para esta ruta."""
     if not terminal_path:
@@ -342,6 +369,7 @@ class MT5Connector:
         self.active_mode = active_mode.upper()
         self.is_connected = False
         self.last_error_message = ""
+        self.account_mode_mismatch = ""
         self.terminal_path = TERMINAL_CONFIGS.get(self.active_mode, {}).get("path")
 
     def connect(self, mode: Optional[str] = None, timeout: int = 15000) -> bool:
@@ -393,12 +421,46 @@ class MT5Connector:
             self.is_connected = False
             return False
 
+        # Blindaje de identidad: el modo lo decide la CUENTA real del broker (trade_mode),
+        # no la carpeta del terminal. Si alguien inicia sesión con la cuenta REAL dentro del
+        # terminal "DEMO" (o al revés), el bot se etiqueta con el modo verdadero para que
+        # las reglas de riesgo USC/USD, el diario DuckDB y los candados REAL sean los correctos.
+        self.account_mode_mismatch = ""
+        detected_mode = detect_account_mode(account_info)
+        if detected_mode and detected_mode != self.active_mode:
+            self.account_mode_mismatch = (
+                f"El terminal {self.active_mode} tiene abierta una cuenta {detected_mode} "
+                f"({account_info.login} @ {account_info.server}). Se opera con reglas {detected_mode}."
+            )
+            print(f"[AVISO MT5] {self.account_mode_mismatch}", flush=True)
+            self.active_mode = detected_mode
+
         self.is_connected = True
         print(
             f"[MT5 CONECTADO] Modo: {self.active_mode} | Cuenta: {account_info.login} | "
             f"Servidor: {account_info.server} | Balance: {account_info.balance:.2f} {account_info.currency}",
             flush=True,
         )
+        return True
+
+    def is_alive(self) -> bool:
+        """
+        Verifica que la conexión siga viva de verdad (el terminal no se cerró por detrás).
+        Evita reportar datos de cuenta "congelados" de una sesión MT5 que ya no existe.
+        """
+        if not self.is_connected:
+            return False
+        try:
+            term = mt5.terminal_info()
+            if term is None or mt5.account_info() is None:
+                self.is_connected = False
+                return False
+        except Exception:
+            self.is_connected = False
+            return False
+        if self.terminal_path and not _is_terminal_process_running(self.terminal_path):
+            self.is_connected = False
+            return False
         return True
 
     def switch_account(self, new_mode: str) -> bool:
