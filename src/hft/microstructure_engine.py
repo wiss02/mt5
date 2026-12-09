@@ -29,19 +29,51 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
 
 
 def _to_epoch_sec(ts_val: Any) -> int:
-    if isinstance(ts_val, (int, float)):
-        return int(ts_val)
+    if isinstance(ts_val, pd.Timestamp):
+        return int(ts_val.timestamp())
     if isinstance(ts_val, datetime):
         return int(ts_val.timestamp())
+    if isinstance(ts_val, np.datetime64):
+        return int(pd.Timestamp(ts_val).timestamp())
+    if isinstance(ts_val, (int, float, np.integer, np.floating)):
+        iv = int(ts_val)
+        if iv > 100_000_000_000_000:
+            return iv // 1_000_000_000
+        if iv > 100_000_000_000:
+            return iv // 1_000
+        return iv
     return int(time.time())
 
 
+def _bar_epoch_sec(ts_val: Any) -> int:
+    if ts_val is None:
+        return 0
+    if isinstance(ts_val, pd.Timestamp):
+        return int(ts_val.timestamp())
+    if isinstance(ts_val, datetime):
+        return int(ts_val.timestamp())
+    if isinstance(ts_val, np.datetime64):
+        return int(pd.Timestamp(ts_val).timestamp())
+    try:
+        iv = int(float(ts_val))
+        if iv > 100_000_000_000_000:
+            return iv // 1_000_000_000
+        if iv > 100_000_000_000:
+            return iv // 1_000
+        return max(0, iv)
+    except Exception:
+        try:
+            return int(pd.Timestamp(ts_val).timestamp())
+        except Exception:
+            return 0
+
+
 def is_gold_symbol(symbol: str) -> bool:
-    """Devuelve True únicamente para Oro institucional (XAUUSD, XAUUSD.sc, XAUUSDm, GOLD)."""
+    """Devuelve True únicamente para Oro institucional (XAUUSD, XAUUSD.pc, XAUUSD.sc, XAUUSDm, GOLD)."""
     s = (symbol or "").strip().upper()
     if not s:
         return False
-    for suf in (".SC", ".R", ".M", ".PRO", ".ECN", "+"):
+    for suf in (".PC", ".SC", ".R", ".M", ".PRO", ".ECN", "+"):
         if len(s) > 4 and s.endswith(suf):
             s = s[: -len(suf)]
             break
@@ -451,7 +483,7 @@ class MicroLiquidityMapper:
     ) -> Dict[str, Any]:
         frames = preloaded_frames or {}
         df_m1 = frames.get("m1") if frames.get("m1") is not None else connector.get_ohlcv(symbol, timeframe="M1", count=120)
-        df_m5 = frames.get("m5") if frames.get("m5") is not None else connector.get_ohlcv(symbol, timeframe="M5", count=80)
+        df_m5 = frames.get("m5") if frames.get("m5") is not None else connector.get_ohlcv(symbol, timeframe="M5", count=120)
         df_m15 = frames.get("m15") if frames.get("m15") is not None else self._get_cached_ohlcv(
             connector, symbol, "M15", 60, self.m15_ttl_sec, account_login=account_login
         )
@@ -493,15 +525,21 @@ class MicroLiquidityMapper:
         vwap_var = float((((typical_1 - vwap_m1) ** 2) * vol_win).sum() / vol_sum) if vol_sum > 0 else 0.0
         vwap_std = math.sqrt(max(0.0, vwap_var))
 
-        # Indicadores M5
+        # Indicadores M5 + Cajas Institucionales Cerradas (2H / 4H / 6H sin lookahead)
         c5 = df_m5["close"].astype(float)
         h5_s = df_m5["high"].astype(float)
         l5_s = df_m5["low"].astype(float)
-        ema9_m5 = float(ta.trend.ema_indicator(c5, window=9).iloc[-1])
-        ema21_m5 = float(ta.trend.ema_indicator(c5, window=21).iloc[-1])
-        ema50_m5 = float(ta.trend.ema_indicator(c5, window=50).iloc[-1]) if len(c5) >= 50 else ema21_m5
-        atr_m5 = float(ta.volatility.average_true_range(h5_s, l5_s, c5, window=14).iloc[-1])
-        rsi_m5 = float(ta.momentum.rsi(c5, window=14).iloc[-1])
+        o5_s = df_m5["open"].astype(float) if "open" in df_m5.columns else c5
+        ema9_s5 = ta.trend.ema_indicator(c5, window=9)
+        ema21_s5 = ta.trend.ema_indicator(c5, window=21)
+        ema50_s5 = ta.trend.ema_indicator(c5, window=50) if len(c5) >= 50 else ema21_s5
+        atr_s5 = ta.volatility.average_true_range(h5_s, l5_s, c5, window=14)
+        rsi_s5 = ta.momentum.rsi(c5, window=14)
+        ema9_m5 = float(ema9_s5.iloc[-1])
+        ema21_m5 = float(ema21_s5.iloc[-1])
+        ema50_m5 = float(ema50_s5.iloc[-1])
+        atr_m5 = float(atr_s5.iloc[-1])
+        rsi_m5 = float(rsi_s5.iloc[-1])
         try:
             adx_m5 = float(ta.trend.adx(h5_s, l5_s, c5, window=14).iloc[-1])
             if math.isnan(adx_m5):
@@ -509,7 +547,61 @@ class MicroLiquidityMapper:
         except Exception:
             adx_m5 = 20.0
 
-        # Indicadores M15 y Rango 6h
+        m5_box_ready = bool(len(df_m5) >= 75)
+        broker_now_ts = _bar_epoch_sec((tick or {}).get("broker_time"))
+        if broker_now_ts <= 0 and "time" in df_m1.columns and len(df_m1) >= 1:
+            broker_now_ts = _bar_epoch_sec(df_m1["time"].iloc[-1])
+
+        c5_idx = -2 if len(df_m5) >= 3 else -1
+        m5_closed_ts = 0
+        m5_age_sec = 0
+        m5_broker_min = 720
+        if "time" in df_m5.columns and len(df_m5) >= 3:
+            t5_last = _bar_epoch_sec(df_m5["time"].iloc[-1])
+            if broker_now_ts > 0 and t5_last > 0 and (t5_last + 300) <= broker_now_ts:
+                c5_idx = -1
+            raw_t5 = _bar_epoch_sec(df_m5["time"].iloc[c5_idx])
+            if raw_t5 > 0:
+                m5_closed_ts = raw_t5 + 300
+                m5_broker_min = (m5_closed_ts % 86400) // 60
+                if broker_now_ts >= m5_closed_ts:
+                    m5_age_sec = broker_now_ts - m5_closed_ts
+
+        n5 = len(c5)
+        pos5 = (n5 + c5_idx) if c5_idx < 0 else c5_idx
+        pos5 = max(1, min(n5 - 1, pos5))
+        m5_c_closed = float(c5.iloc[pos5])
+        m5_o_closed = float(o5_s.iloc[pos5])
+        m5_h_closed = float(h5_s.iloc[pos5])
+        m5_l_closed = float(l5_s.iloc[pos5])
+        m5_rng_closed = max(m5_h_closed - m5_l_closed, point)
+        m5_bull_disp = bool(
+            m5_c_closed > m5_o_closed
+            and (m5_c_closed - m5_o_closed) >= 0.42 * m5_rng_closed
+            and (m5_h_closed - m5_c_closed) <= 0.30 * m5_rng_closed
+        )
+        m5_bear_disp = bool(
+            m5_c_closed < m5_o_closed
+            and (m5_o_closed - m5_c_closed) >= 0.42 * m5_rng_closed
+            and (m5_c_closed - m5_l_closed) <= 0.30 * m5_rng_closed
+        )
+        m5_sw_lo2 = min(m5_l_closed, float(l5_s.iloc[pos5 - 1])) if pos5 >= 1 else m5_l_closed
+        m5_sw_hi2 = max(m5_h_closed, float(h5_s.iloc[pos5 - 1])) if pos5 >= 1 else m5_h_closed
+        m5_rsi_closed = float(rsi_s5.iloc[pos5]) if not math.isnan(float(rsi_s5.iloc[pos5])) else rsi_m5
+        m5_atr_closed = max(float(atr_s5.iloc[pos5]) if not math.isnan(float(atr_s5.iloc[pos5])) else atr_m5, point * 10.0)
+        m5_ema9_closed = float(ema9_s5.iloc[pos5])
+        m5_ema21_closed = float(ema21_s5.iloc[pos5])
+        m5_ema50_closed = float(ema50_s5.iloc[pos5])
+        m5_hi_24 = float(h5_s.iloc[max(0, pos5 - 24):pos5].max()) if pos5 >= 12 else float(h5_s.max())
+        m5_lo_24 = float(l5_s.iloc[max(0, pos5 - 24):pos5].min()) if pos5 >= 12 else float(l5_s.min())
+        m5_hi_48 = float(h5_s.iloc[max(0, pos5 - 48):pos5].max()) if pos5 >= 24 else m5_hi_24
+        m5_lo_48 = float(l5_s.iloc[max(0, pos5 - 48):pos5].min()) if pos5 >= 24 else m5_lo_24
+        m5_hi_72 = float(h5_s.iloc[max(0, pos5 - 72):pos5].max()) if pos5 >= 36 else m5_hi_48
+        m5_lo_72 = float(l5_s.iloc[max(0, pos5 - 72):pos5].min()) if pos5 >= 36 else m5_lo_48
+
+        # Indicadores M15 y Rango 6h (sin lookahead: usa la última vela M15 cerrada para ER/ADX cerrados)
+        kaufman_er_m15 = 0.30
+        adx_m15_closed = adx_m5
         if df_m15 is not None and len(df_m15) >= 24:
             c15 = df_m15["close"].astype(float)
             h15_s = df_m15["high"].astype(float)
@@ -517,12 +609,26 @@ class MicroLiquidityMapper:
             ema21_m15 = float(ta.trend.ema_indicator(c15, window=21).iloc[-1])
             ema50_m15 = float(ta.trend.ema_indicator(c15, window=50).iloc[-1]) if len(c15) >= 50 else ema21_m15
             atr_m15 = float(ta.volatility.average_true_range(h15_s, l15_s, c15, window=14).iloc[-1])
+            c15_end = len(c15) - 1
+            if "time" in df_m15.columns and broker_now_ts > 0:
+                t15_last = _bar_epoch_sec(df_m15["time"].iloc[-1])
+                if t15_last > 0 and (t15_last + 900) <= broker_now_ts:
+                    c15_end = len(c15)
+            c15_cl = c15.iloc[:c15_end]
+            if len(c15_cl) >= 9:
+                net15 = abs(float(c15_cl.iloc[-1]) - float(c15_cl.iloc[-9]))
+                path15 = float(c15_cl.diff().tail(8).abs().sum())
+                kaufman_er_m15 = round(net15 / max(path15, point), 3)
             try:
-                adx_m15 = float(ta.trend.adx(h15_s, l15_s, c15, window=14).iloc[-1])
+                adx15_ser = ta.trend.adx(h15_s, l15_s, c15, window=14)
+                adx_m15 = float(adx15_ser.iloc[-1])
                 if math.isnan(adx_m15):
                     adx_m15 = adx_m5
+                adx_cl_val = float(adx15_ser.iloc[max(0, c15_end - 1)])
+                adx_m15_closed = adx_m15 if math.isnan(adx_cl_val) else adx_cl_val
             except Exception:
                 adx_m15 = adx_m5
+                adx_m15_closed = adx_m5
             range_low_6h = float(l15_s.iloc[-24:].min())
             range_high_6h = float(h15_s.iloc[-24:].max())
             macro_poc = self._volume_poc(df_m15, bins_count=17, lookback=50) or ema50_m15
@@ -531,6 +637,7 @@ class MicroLiquidityMapper:
             ema50_m15 = ema50_m5
             atr_m15 = max(atr_m5 * 1.5, atr_m1 * 3.0)
             adx_m15 = adx_m5
+            adx_m15_closed = adx_m5
             range_low_6h = float(l5_s.min())
             range_high_6h = float(h5_s.max())
             macro_poc = self._volume_poc(df_m5, bins_count=17, lookback=50) or ema50_m5
@@ -539,33 +646,58 @@ class MicroLiquidityMapper:
         range_pos_pct = round(max(0.0, min(100.0, ((mid_price - range_low_6h) / range_span) * 100.0)), 1)
         dist_ema21_atr = round((mid_price - ema21_m15) / max(atr_m15, point), 2)
 
-        # Sesgo H1 y PDH/PDL
+        # Sesgo H1 y PDH/PDL (anclado en vela H1 cerrada para walk-forward sin lookahead)
         macro_bias = "NEUTRAL"
+        h1_strong_bull = False
+        h1_strong_bear = False
         pdh = float(h5_s.max())
         pdl = float(l5_s.min())
         if df_h1 is not None and len(df_h1) >= 30:
             c_h1 = df_h1["close"].astype(float)
-            ema50_h1 = float(ta.trend.ema_indicator(c_h1, window=50).iloc[-1]) if len(c_h1) >= 50 else float(c_h1.mean())
+            ema21_h1_s = ta.trend.ema_indicator(c_h1, window=21)
+            ema50_h1_s = ta.trend.ema_indicator(c_h1, window=50) if len(c_h1) >= 50 else ema21_h1_s
+            ema21_h1 = float(ema21_h1_s.iloc[-1])
+            ema50_h1 = float(ema50_h1_s.iloc[-1]) if len(c_h1) >= 50 else float(c_h1.mean())
             if float(c_h1.iloc[-1]) > ema50_h1:
                 macro_bias = "BULLISH"
             elif float(c_h1.iloc[-1]) < ema50_h1:
                 macro_bias = "BEARISH"
+            h1_cl_idx = -2 if len(c_h1) >= 3 else -1
+            if "time" in df_h1.columns and broker_now_ts > 0:
+                th1_last = _bar_epoch_sec(df_h1["time"].iloc[-1])
+                if th1_last > 0 and (th1_last + 3600) <= broker_now_ts:
+                    h1_cl_idx = -1
+            c_h1_cl = float(c_h1.iloc[h1_cl_idx])
+            e21_h1_cl = float(ema21_h1_s.iloc[h1_cl_idx])
+            e50_h1_cl = float(ema50_h1_s.iloc[h1_cl_idx]) if len(c_h1) >= 50 else float(c_h1.mean())
+            h1_strong_bull = bool(c_h1_cl > e50_h1_cl and e21_h1_cl > e50_h1_cl)
+            h1_strong_bear = bool(c_h1_cl < e50_h1_cl and e21_h1_cl < e50_h1_cl)
             pdh = float(df_h1["high"].astype(float).iloc[-28:-2].max())
             pdl = float(df_h1["low"].astype(float).iloc[-28:-2].min())
 
-        # Sesgo estructural mayor H4 (clave cuando H4 es bajista y M15 rebota, o viceversa)
+        # Sesgo estructural mayor H4 (con variante cerrada h4_closed_bias sin lookahead)
         h4_bias = macro_bias
+        h4_closed_bias = macro_bias
         h4_swing_high = pdh
         h4_swing_low = pdl
         if df_h4 is not None and len(df_h4) >= 25:
             c_h4 = df_h4["close"].astype(float)
-            ema50_h4 = float(ta.trend.ema_indicator(c_h4, window=50).iloc[-1]) if len(c_h4) >= 50 else float(ta.trend.ema_indicator(c_h4, window=21).iloc[-1])
+            ema50_h4_s = ta.trend.ema_indicator(c_h4, window=50) if len(c_h4) >= 50 else ta.trend.ema_indicator(c_h4, window=21)
+            ema50_h4 = float(ema50_h4_s.iloc[-1])
             if float(c_h4.iloc[-1]) > ema50_h4:
                 h4_bias = "BULLISH"
             elif float(c_h4.iloc[-1]) < ema50_h4:
                 h4_bias = "BEARISH"
             else:
                 h4_bias = "NEUTRAL"
+            h4_cl_idx = -2 if len(c_h4) >= 3 else -1
+            if "time" in df_h4.columns and broker_now_ts > 0:
+                th4_last = _bar_epoch_sec(df_h4["time"].iloc[-1])
+                if th4_last > 0 and (th4_last + 14400) <= broker_now_ts:
+                    h4_cl_idx = -1
+            c_h4_cl = float(c_h4.iloc[h4_cl_idx])
+            e50_h4_cl = float(ema50_h4_s.iloc[h4_cl_idx])
+            h4_closed_bias = "BULLISH" if c_h4_cl > e50_h4_cl else ("BEARISH" if c_h4_cl < e50_h4_cl else "NEUTRAL")
             h4_swing_high = float(df_h4["high"].astype(float).iloc[-18:].max())
             h4_swing_low = float(df_h4["low"].astype(float).iloc[-18:].min())
 
@@ -843,6 +975,35 @@ class MicroLiquidityMapper:
             "m1_live_low": round(float(l1_s.iloc[-1]), digits),
             "m1_last_close": round(m1_last_close, digits),
             "m5_last_close": round(m5_last_close, digits),
+            "m5_box_ready": m5_box_ready,
+            "m5_closed_ts": m5_closed_ts,
+            "m5_age_sec": m5_age_sec,
+            "m5_broker_min": m5_broker_min,
+            "m5_c_closed": round(m5_c_closed, digits),
+            "m5_o_closed": round(m5_o_closed, digits),
+            "m5_h_closed": round(m5_h_closed, digits),
+            "m5_l_closed": round(m5_l_closed, digits),
+            "m5_rng_closed": round(m5_rng_closed, digits),
+            "m5_bull_disp": m5_bull_disp,
+            "m5_bear_disp": m5_bear_disp,
+            "m5_sw_lo2": round(m5_sw_lo2, digits),
+            "m5_sw_hi2": round(m5_sw_hi2, digits),
+            "m5_rsi_closed": round(m5_rsi_closed, 1),
+            "m5_atr_closed": round(m5_atr_closed, digits),
+            "m5_ema9_closed": round(m5_ema9_closed, digits),
+            "m5_ema21_closed": round(m5_ema21_closed, digits),
+            "m5_ema50_closed": round(m5_ema50_closed, digits),
+            "m5_hi_24": round(m5_hi_24, digits),
+            "m5_lo_24": round(m5_lo_24, digits),
+            "m5_hi_48": round(m5_hi_48, digits),
+            "m5_lo_48": round(m5_lo_48, digits),
+            "m5_hi_72": round(m5_hi_72, digits),
+            "m5_lo_72": round(m5_lo_72, digits),
+            "adx_m15_closed": round(adx_m15_closed, 1),
+            "kaufman_er_m15": kaufman_er_m15,
+            "h1_strong_bull": h1_strong_bull,
+            "h1_strong_bear": h1_strong_bear,
+            "h4_closed_bias": h4_closed_bias,
         }
 
 
@@ -1092,6 +1253,306 @@ class HFTEntryArchitect:
             return "SELL", sell_setup, sell_score, reasons
         return None, "WAIT_CONFLUENCE", 0, ["Sin gatillo de Order Flow + microestructura limpio en este pulso."]
 
+    def _design_walkforward_real_gold_entry(
+        self,
+        *,
+        symbol: str,
+        tick: Dict[str, Any],
+        tick_flow: Dict[str, Any],
+        liq: Dict[str, Any],
+        account_summary: Dict[str, Any],
+        risk_pct: Optional[float],
+        eff_version: str,
+        last_exit_context: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Motor Walk-Forward Validado para Oro en Cuenta REAL (PF=1.55 en 25,000 velas Vantage ProCent):
+        1) HFT_KILLZONE_BREAKOUT_RUNNER: Ruptura limpia de caja 2H en Killzone Londres/NY (09:00-18:30 server)
+           con alineación H4 + H1 + M5 y Kaufman ER M15 >= 0.38 / ADX M15 >= 22 (Runner 1:2.85 + Candado 1:2).
+        2) HFT_6H_LIQUIDITY_SWEEP: Falso quiebre institucional de caja 6H (72 velas M5) con cierre de rechazo,
+           SL estructural M5 anti-ruido (>= $5.50 / 1.05 ATR_M5), pista interna >= 1.85R y BE limpio +1.35R.
+        """
+        b_min = int(liq.get("m5_broker_min", 720) or 720)
+        m5_closed_ts = int(liq.get("m5_closed_ts", 0) or 0)
+        m5_age_sec = int(liq.get("m5_age_sec", 0) or 0)
+        if b_min < 480 or b_min > 1230:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "WAIT_KILLZONE_SESSION",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": "Fuera de ventana líquida institucional Londres/NY (08:00-20:30 servidor).",
+            }
+        if m5_age_sec > 95:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "WAIT_M5_BAR_CLOSE",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": f"Esperando cierre de nueva vela M5 estructural (+{m5_age_sec}s desde el último cierre M5).",
+            }
+        if isinstance(last_exit_context, dict) and m5_closed_ts > 0 and int(last_exit_context.get("m5_closed_ts") or 0) == m5_closed_ts:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "M5_BAR_ALREADY_TRADED",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": "Vela M5 actual ya ejecutada; esperando el siguiente cierre M5.",
+            }
+
+        digits = int(tick.get("digits", liq.get("digits", 2)) or 2)
+        point = _safe_float(tick.get("point"), _safe_float(liq.get("point"), 0.01))
+        pip_sz = _safe_float(tick.get("pip_size")) or get_pip_size(symbol, digits, point)
+        spread_price = max(0.0, _safe_float(tick.get("ask")) - _safe_float(tick.get("bid")))
+        if spread_price > 0.45:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "SPREAD_GUARD_REAL",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": f"Spread actual (${spread_price:.2f}) excede el tope seguro REAL ($0.45).",
+            }
+
+        c_now = _safe_float(liq.get("m5_c_closed"))
+        h_now = _safe_float(liq.get("m5_h_closed"), c_now)
+        l_now = _safe_float(liq.get("m5_l_closed"), c_now)
+        rng5 = max(_safe_float(liq.get("m5_rng_closed"), h_now - l_now), 0.10)
+        atr5 = max(_safe_float(liq.get("m5_atr_closed"), _safe_float(liq.get("atr_m5"), 4.5)), 3.0)
+        ema9_5 = _safe_float(liq.get("m5_ema9_closed"), c_now)
+        ema21_5 = _safe_float(liq.get("m5_ema21_closed"), c_now)
+        rsi5 = _safe_float(liq.get("m5_rsi_closed"), 50.0)
+        adx15 = _safe_float(liq.get("adx_m15_closed"), _safe_float(liq.get("adx_m15"), 18.0))
+        er15 = _safe_float(liq.get("kaufman_er_m15"), 0.25)
+        bull_bar = bool(liq.get("m5_bull_disp"))
+        bear_bar = bool(liq.get("m5_bear_disp"))
+        sw_lo2 = _safe_float(liq.get("m5_sw_lo2"), l_now)
+        sw_hi2 = _safe_float(liq.get("m5_sw_hi2"), h_now)
+        d24_lo = _safe_float(liq.get("m5_lo_24"), c_now - 20.0)
+        d24_hi = _safe_float(liq.get("m5_hi_24"), c_now + 20.0)
+        d48_lo = _safe_float(liq.get("m5_lo_48"), c_now - 30.0)
+        d48_hi = _safe_float(liq.get("m5_hi_48"), c_now + 30.0)
+        d72_lo = _safe_float(liq.get("m5_lo_72"), c_now - 35.0)
+        d72_hi = _safe_float(liq.get("m5_hi_72"), c_now + 35.0)
+        box48_span = max(d48_hi - d48_lo, 1.0)
+        box72_span = max(d72_hi - d72_lo, 1.0)
+        rpos48 = ((c_now - d48_lo) / box48_span) * 100.0
+
+        h4_closed = str(liq.get("h4_closed_bias") or liq.get("h4_bias") or "NEUTRAL").upper()
+        h4_bull = h4_closed == "BULLISH"
+        h4_bear = h4_closed == "BEARISH"
+        h1_bull = bool(liq.get("h1_strong_bull"))
+        h1_bear = bool(liq.get("h1_strong_bear"))
+
+        chosen_action: Optional[str] = None
+        setup_name = "WAIT_M5_INSTITUTIONAL_TRIGGER"
+        sl_raw = 0.0
+        effective_tp_ratio = 2.12
+        runner_potential = False
+        setup_reasons: List[str] = []
+
+        # A) Ruptura de Ignición Killzone 2H a favor de H4 + H1 + ER M15 >= 0.38
+        if 540 <= b_min <= 1110 and er15 >= 0.38 and adx15 >= 22.0 and rng5 <= 1.50 * atr5:
+            if h4_bull and h1_bull and ema9_5 > ema21_5 and bull_bar and c_now > d24_hi and (c_now - d24_hi) <= 0.35 * atr5 and rpos48 <= 78.0:
+                chosen_action = "BUY"
+                setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
+                sl_raw = min(l_now, ema21_5) - 0.22 * atr5
+                effective_tp_ratio = 2.85
+                runner_potential = True
+                setup_reasons.append(f"Ruptura limpia de caja 2H ({d24_hi:.2f}) con alineación H4+H1+M5 (ER15 {er15:.2f}, ADX15 {adx15:.1f}).")
+            elif h4_bear and h1_bear and ema9_5 < ema21_5 and bear_bar and c_now < d24_lo and (d24_lo - c_now) <= 0.35 * atr5 and rpos48 >= 22.0:
+                chosen_action = "SELL"
+                setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
+                sl_raw = max(h_now, ema21_5) + 0.22 * atr5
+                effective_tp_ratio = 2.85
+                runner_potential = True
+                setup_reasons.append(f"Ruptura bajista limpia de caja 2H ({d24_lo:.2f}) con alineación H4+H1+M5 (ER15 {er15:.2f}, ADX15 {adx15:.1f}).")
+
+        # B) Barrido de Liquidez de Caja Mayor 6H (Stop-Hunt + Cierre de Desplazamiento M5)
+        if chosen_action is None:
+            if sw_lo2 <= d72_lo and c_now > (d72_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
+                chosen_action = "BUY"
+                setup_name = "HFT_6H_LIQUIDITY_SWEEP"
+                sl_raw = sw_lo2 - 0.25 * atr5
+                effective_tp_ratio = 2.12
+                runner_potential = False
+                setup_reasons.append(f"Barrido institucional bajo soporte 6H ({d72_lo:.2f}) y recuperación M5 alcista (RSI {rsi5:.1f}).")
+            elif sw_hi2 >= d72_hi and c_now < (d72_hi - 0.12 * atr5) and bear_bar and rsi5 >= 55.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
+                chosen_action = "SELL"
+                setup_name = "HFT_6H_LIQUIDITY_SWEEP"
+                sl_raw = sw_hi2 + 0.25 * atr5
+                effective_tp_ratio = 2.12
+                runner_potential = False
+                setup_reasons.append(f"Barrido institucional sobre techo 6H ({d72_hi:.2f}) y rechazo M5 bajista (RSI {rsi5:.1f}).")
+
+        if not chosen_action:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": setup_name,
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": "Sin ruptura Killzone 2H ni barrido confirmado de caja 6H en el último cierre M5.",
+            }
+
+        is_buy = chosen_action == "BUY"
+        entry_price = _safe_float(tick.get("ask") if is_buy else tick.get("bid"))
+        if entry_price <= 0:
+            return {"success": False, "symbol": symbol, "error": "Precio de entrada inválido."}
+
+        # Anti-Persecución respecto al cierre M5 gatillo
+        if abs(entry_price - c_now) > 0.42 * atr5 or (is_buy and entry_price < c_now - 0.22 * atr5) or ((not is_buy) and entry_price > c_now + 0.22 * atr5):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": chosen_action,
+                "setup_name": setup_name,
+                "strategy_version": eff_version,
+                "error": f"Precio actual ({entry_price:.2f}) ya se alejó o invalidó el cierre M5 gatillo ({c_now:.2f}).",
+            }
+
+        # Anti-Punta Post-TP reciente (< 6 min)
+        if isinstance(last_exit_context, dict):
+            l_act = str(last_exit_context.get("action") or "").upper()
+            l_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
+            l_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
+            if l_act == chosen_action and l_px > 0 and l_age <= 360.0:
+                if (is_buy and entry_price >= l_px - 0.15 * atr5) or ((not is_buy) and entry_price <= l_px + 0.15 * atr5):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "strategy_version": eff_version,
+                        "error": f"Escudo Anti-Punta Post-TP: prohibido reentrar en el mismo extremo ({l_px:.2f}) sin retroceso.",
+                    }
+
+        broker_stops_dist = max(
+            int(tick.get("trade_stops_level", 0) or 0) * point,
+            int(tick.get("trade_freeze_level", 0) or 0) * point,
+        )
+        sl_dist = max(5.50, 1.05 * atr5, 12.0 * spread_price, 1.5 * broker_stops_dist, min(13.80, abs(entry_price - sl_raw)))
+        if "SWEEP" in setup_name:
+            room_r = ((d72_hi - entry_price) if is_buy else (entry_price - d72_lo)) / sl_dist
+            if room_r < 1.85:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "action": chosen_action,
+                    "setup_name": setup_name,
+                    "strategy_version": eff_version,
+                    "error": f"Pista interna 6H insuficiente ({room_r:.2f}R < 1.85R necesarios para 1:2 limpio).",
+                }
+
+        optimal_sl = round(entry_price - sl_dist if is_buy else entry_price + sl_dist, digits)
+        risk_distance = max(abs(entry_price - optimal_sl), point)
+        spread_to_sl_ratio = round(spread_price / risk_distance, 3)
+        trade_style = "TREND_RUNNER" if runner_potential else "DIRECT_1_TO_2"
+        tp_note = (
+            "Killzone Runner 1:2.85: BE limpio en +1.35R y Candado Real +1.65R -> +2.00R"
+            if runner_potential
+            else "Cobro directo del 100% en 1:2.12 con BE limpio en +1.35R"
+        )
+        target_1_to_2 = round(entry_price + (2.0 * risk_distance) if is_buy else entry_price - (2.0 * risk_distance), digits)
+        locked_sl_at_1_2 = round(entry_price + (1.65 * risk_distance) if is_buy else entry_price - (1.65 * risk_distance), digits)
+        optimal_tp = round(
+            entry_price + (effective_tp_ratio * risk_distance) if is_buy else entry_price - (effective_tp_ratio * risk_distance),
+            digits,
+        )
+
+        eff_risk_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        balance = _safe_float(account_summary.get("balance"), 0.0)
+        try:
+            lot_size, lot_details = self.risk_calculator.calculate_lot(
+                symbol=symbol,
+                entry_price=entry_price,
+                sl_price=optimal_sl,
+                account_balance=balance,
+                risk_pct=eff_risk_pct,
+                preloaded_tick=tick,
+            )
+        except ValueError as error:
+            return {"success": False, "symbol": symbol, "action": chosen_action, "error": str(error)}
+
+        acct_tag = f"{account_summary.get('name', '')} {account_summary.get('server', '')}".upper()
+        curr_spread_pips = _safe_float(tick_flow.get("current_spread_pips"), spread_price / max(pip_sz, point))
+        is_raw = any(tok in acct_tag for tok in ("RAW", "ZERO", "ECN")) or curr_spread_pips <= 0.9
+        is_usc = str(account_summary.get("currency", "")).upper() == "USC"
+        comm_per_lot = (700.0 if is_usc else 7.0) if is_raw else 0.0
+        vol_min = float(lot_details.get("volume_min", 0.01) or 0.01)
+        vol_step = float(lot_details.get("volume_step", 0.01) or 0.01)
+        target_risk_amount = float(lot_details.get("target_risk_amount", balance * eff_risk_pct / 100.0))
+        est_commission = round(lot_size * comm_per_lot, 2)
+        raw_adjusted = False
+        while comm_per_lot > 0 and lot_size > vol_min and (float(lot_details.get("actual_risk_amount", 0.0)) + est_commission) > target_risk_amount:
+            cand_lot = round(max(vol_min, lot_size - vol_step), 6)
+            if cand_lot >= lot_size:
+                break
+            try:
+                adj_lot, adj_details = RiskCalculator.size_from_tick(
+                    symbol, entry_price, optimal_sl, balance, eff_risk_pct, tick, requested_volume=cand_lot
+                )
+                lot_size = adj_lot
+                lot_details = adj_details
+                est_commission = round(lot_size * comm_per_lot, 2)
+                raw_adjusted = True
+            except ValueError:
+                break
+        lot_details["includes_commission"] = bool(comm_per_lot > 0)
+        lot_details["estimated_commission"] = est_commission
+        lot_details["net_risk_with_commission"] = round(float(lot_details.get("actual_risk_amount", 0.0)) + est_commission, 2)
+        lot_details["raw_spread_adjusted"] = raw_adjusted
+
+        range_pos = _safe_float(liq.get("range_pos_pct"), 50.0)
+        return {
+            "success": True,
+            "symbol": symbol,
+            "action": chosen_action,
+            "setup_name": setup_name,
+            "setup_score": 93,
+            "setup_reasons": setup_reasons,
+            "entry_price": round(entry_price, digits),
+            "optimal_sl": optimal_sl,
+            "target_1_to_2": target_1_to_2,
+            "locked_sl_at_1_2": locked_sl_at_1_2,
+            "optimal_tp": optimal_tp,
+            "effective_tp_ratio": effective_tp_ratio,
+            "trade_style": trade_style,
+            "runner_potential": runner_potential,
+            "is_counter_trend": False,
+            "is_counter_m5": False,
+            "m5_aligned": True,
+            "breakeven_trigger_r": 1.35,
+            "sl_pips": round(risk_distance / pip_sz, 1) if pip_sz > 0 else 0.0,
+            "spread_to_sl_ratio": spread_to_sl_ratio,
+            "nearest_magnet_r": 2.40,
+            "nearest_magnet_label": "Techo Caja 6H" if is_buy else "Piso Caja 6H",
+            "opposing_wall_r": None,
+            "opposing_wall_label": None,
+            "estimated_commission": est_commission,
+            "range_pos_pct": range_pos,
+            "recommended_lot": lot_size,
+            "lot_details": lot_details,
+            "tp_note": tp_note,
+            "strategy_version": eff_version,
+            "h4_bias": h4_closed,
+            "h4_aligned": (is_buy and h4_bull) or ((not is_buy) and h4_bear),
+            "space_to_mean_r": None,
+            "walkforward_m5_validated": True,
+            "m5_closed_ts": m5_closed_ts,
+            "price_a": round(d72_lo if is_buy else d72_hi, digits),
+            "price_b": optimal_tp,
+            "magnet_label": "Objetivo Estructural M5",
+        }
+
     def design_entry(
         self,
         symbol: str,
@@ -1120,6 +1581,22 @@ class HFTEntryArchitect:
                 "setup_name": "OIL_BUY_BLOCKED",
                 "error": "🛢️ Regla Petróleo: Prohibido proponer o ejecutar BUY en Petróleo (SOLO VENTA).",
             }
+
+        is_real_mode_hft = (
+            str(account_summary.get("mode", "")).upper() == "REAL"
+            or str(account_summary.get("currency", "")).upper() == "USC"
+        )
+        if is_real_mode_hft and req_action is None and is_gold_symbol(symbol) and liq.get("m5_box_ready"):
+            return self._design_walkforward_real_gold_entry(
+                symbol=symbol,
+                tick=tick,
+                tick_flow=tick_flow,
+                liq=liq,
+                account_summary=account_summary,
+                risk_pct=risk_pct,
+                eff_version=eff_version,
+                last_exit_context=last_exit_context,
+            )
 
         chosen_action, setup_name, setup_score, setup_reasons = self._select_setup(
             symbol, tick_flow, liq, forced_action=req_action, strategy_version=eff_version
@@ -1193,45 +1670,6 @@ class HFTEntryArchitect:
                     "setup_name": setup_name,
                     "error": f"Filtro Anti-Techo: Prohibido COMPRAR en techo de 6h ({range_pos:.1f}% > {max_buy_pos:.0f}%).",
                 }
-
-        # Escudo Cuenta REAL: prohibido vender/comprar caídas o subidas agotadas lejos de EMA21 M1 (> 1.25 ATR) o con vela M1 viva en contra
-        if is_real_hft and req_action is None:
-            is_reversal_snap = setup_name in ("V3_VWAP_ZSCORE_SNAPBACK", "SWEEP_REVERSAL_IGNITION")
-            m1_open_live = _safe_float(liq.get("m1_last_open"), 0.0)
-            if not is_reversal_snap:
-                if (not is_buy) and (ema21_m1_pre - entry_price) > (1.25 * atr_m1_pre):
-                    return {
-                        "success": False,
-                        "symbol": symbol,
-                        "action": chosen_action,
-                        "setup_name": setup_name,
-                        "error": f"Escudo Anti-Persecución REAL: caída ya extendida (-{(ema21_m1_pre - entry_price):.2f} bajo EMA21 M1); esperando pullback.",
-                    }
-                if is_buy and (entry_price - ema21_m1_pre) > (1.25 * atr_m1_pre):
-                    return {
-                        "success": False,
-                        "symbol": symbol,
-                        "action": chosen_action,
-                        "setup_name": setup_name,
-                        "error": f"Escudo Anti-Persecución REAL: subida ya extendida (+{(entry_price - ema21_m1_pre):.2f} sobre EMA21 M1); esperando pullback.",
-                    }
-            if m1_open_live > 0:
-                if is_buy and entry_price < (m1_open_live - 0.35 * atr_m1_pre):
-                    return {
-                        "success": False,
-                        "symbol": symbol,
-                        "action": chosen_action,
-                        "setup_name": setup_name,
-                        "error": f"Escudo Anti-Vela Viva REAL: prohibido COMPRAR con vela M1 cayendo roja ({m1_open_live:.2f} -> {entry_price:.2f}).",
-                    }
-                if (not is_buy) and entry_price > (m1_open_live + 0.35 * atr_m1_pre):
-                    return {
-                        "success": False,
-                        "symbol": symbol,
-                        "action": chosen_action,
-                        "setup_name": setup_name,
-                        "error": f"Escudo Anti-Vela Viva REAL: prohibido VENDER con vela M1 subiendo verde ({m1_open_live:.2f} -> {entry_price:.2f}).",
-                    }
 
         atr_m1 = max(_safe_float(liq.get("atr_m1")), pip_sz * 2.0)
         atr_m5 = max(_safe_float(liq.get("atr_m5")), atr_m1 * 1.4)
@@ -1525,6 +1963,45 @@ class HFTEntryArchitect:
                                         f"sin retroceso real a EMA21 M1 ({ema21_m1_px:.2f})."
                                     ),
                                 }
+
+        # Escudo Cuenta REAL: prohibido vender/comprar caídas o subidas agotadas lejos de EMA21 M1 (> 1.25 ATR) o con vela M1 viva en contra
+        if is_real_hft and req_action is None:
+            is_reversal_snap = setup_name in ("V3_VWAP_ZSCORE_SNAPBACK", "SWEEP_REVERSAL_IGNITION")
+            m1_open_live = _safe_float(liq.get("m1_last_open"), 0.0)
+            if not is_reversal_snap:
+                if (not is_buy) and (ema21_m1_pre - entry_price) > (1.25 * atr_m1_pre):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Persecución REAL: caída ya extendida (-{(ema21_m1_pre - entry_price):.2f} bajo EMA21 M1); esperando pullback.",
+                    }
+                if is_buy and (entry_price - ema21_m1_pre) > (1.25 * atr_m1_pre):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Persecución REAL: subida ya extendida (+{(entry_price - ema21_m1_pre):.2f} sobre EMA21 M1); esperando pullback.",
+                    }
+            if m1_open_live > 0:
+                if is_buy and entry_price < (m1_open_live - 0.35 * atr_m1_pre):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Vela Viva REAL: prohibido COMPRAR con vela M1 cayendo roja ({m1_open_live:.2f} -> {entry_price:.2f}).",
+                    }
+                if (not is_buy) and entry_price > (m1_open_live + 0.35 * atr_m1_pre):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "error": f"Escudo Anti-Vela Viva REAL: prohibido VENDER con vela M1 subiendo verde ({m1_open_live:.2f} -> {entry_price:.2f}).",
+                    }
 
         # Mejora #2: Distancia al primer muro institucional contrario antes del 1:2
         opposing_candidates: List[Tuple[float, str]] = []

@@ -94,6 +94,7 @@ class GoldV4ProOrchestrator:
         self._cooldown_until_mono: float = 0.0
         self._prev_gold_pos: List[Dict[str, Any]] = []
         self._last_exit_ctx: Optional[Dict[str, Any]] = None
+        self._last_exec_m5_ts_by_login: Dict[int, int] = {}
         self._last_tick_key: Tuple[float, float] = (0.0, 0.0)
         self.macro_snapshot: Dict[str, Any] = self._load_cached_macro()
         self._last_macro_refresh_mono: float = 0.0
@@ -330,6 +331,8 @@ class GoldV4ProOrchestrator:
                 self._cooldown_until_mono = max(self._cooldown_until_mono, now_mono + 10.0)
             self._prev_gold_pos = list(gold_pos)
 
+            login_now = int(acct.get("login") or 0)
+            exec_m5_ts = int(self._last_exec_m5_ts_by_login.get(login_now, 0) or 0)
             exit_arg = None
             if isinstance(self._last_exit_ctx, dict) and self._last_exit_ctx.get("mono"):
                 exit_arg = {
@@ -337,7 +340,10 @@ class GoldV4ProOrchestrator:
                     "exit_price": self._last_exit_ctx["exit_price"],
                     "outcome": self._last_exit_ctx.get("outcome", "WIN"),
                     "age_sec": round(max(0.0, time.monotonic() - float(self._last_exit_ctx["mono"])), 1),
+                    "m5_closed_ts": exec_m5_ts,
                 }
+            elif exec_m5_ts > 0:
+                exit_arg = {"m5_closed_ts": exec_m5_ts}
 
             decision = self.architect.evaluate_v4_opportunity(
                 symbol=broker_sym,
@@ -463,6 +469,9 @@ class GoldV4ProOrchestrator:
                 self._push_event("WARNING", f"Toxicidad del bróker detectada (slippage medio ${avg_slip:.2f}): esperando normalización de spread.")
 
         ticket = int(res["ticket"])
+        login_exec = int(account.get("login") or 0)
+        if int(decision.get("m5_closed_ts") or 0) > 0:
+            self._last_exec_m5_ts_by_login[login_exec] = int(decision["m5_closed_ts"])
         self.trade_manager.register_position(
             ticket=ticket,
             account_login=int(account.get("login") or 0),

@@ -1,0 +1,293 @@
+"""
+Pruebas deterministas de los motores Walk-Forward M5 de Producción para Cuenta REAL (USC / REAL):
+1. 8040 v4+ Quantum Math Pro (`V4M_4H_TRAP_KOLMOGOROV` & `V4M_HTF_RIBBON_PULLBACK`, SL >= $5.50, BE 1.35R, 1 tiro por vela M5).
+2. 8020 HFT Killzone (`HFT_KILLZONE_BREAKOUT_RUNNER` & `HFT_6H_LIQUIDITY_SWEEP` + aprobación de 5 nodos `HFTCommittee`).
+3. 8030 Macro DXY Sniper (`MACRO_DXY_CONFIRMED_TRAP` con DXY Z15 + EMA20 bps, incluso con alerta pre-evento fuera de bloqueo).
+4. 8000 Sala Multi-Activo (`SupremeDirector` bloqueo FX contra-H1 en GBPUSD/USDJPY/EURUSD medio rango en REAL).
+"""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+import pandas as pd
+
+from src.agents.supreme_director import SupremeDirector
+from src.hft.hft_committee import HFTCommittee
+from src.hft.microstructure_engine import HFTEntryArchitect
+from src.macro_sniper.lead_lag_engine import MacroSniperArchitect, MacroSniperCommittee
+from src.v4_pro.smart_v4_engine import SmartV4Architect
+
+
+def _gold_tick_usc(bid: float, spread: float = 0.12, broker_time: int = 1796825100) -> dict:
+    return {
+        "symbol": "XAUUSD.pc",
+        "bid": bid,
+        "ask": round(bid + spread, 2),
+        "broker_time": broker_time,
+        "spread_pips": round(spread / 0.10, 2),
+        "pip_size": 0.10,
+        "digits": 2,
+        "point": 0.01,
+        "volume_min": 0.01,
+        "volume_max": 500.0,
+        "volume_step": 0.01,
+        "trade_tick_size": 0.01,
+        "trade_tick_value": 1.0,
+        "trade_tick_value_loss": 1.0,
+        "trade_contract_size": 1.0,
+        "trade_stops_level": 15,
+        "trade_freeze_level": 0,
+    }
+
+
+def _base_m5_liq(
+    *,
+    c_closed: float = 3762.40,
+    m5_closed_ts: int = 1796825100,
+    m5_age_sec: int = 4,
+    m5_broker_min: int = 840,
+) -> dict:
+    return {
+        "success": True,
+        "symbol": "XAUUSD.pc",
+        "digits": 2,
+        "point": 0.01,
+        "pip_size": 0.10,
+        "current_price": c_closed,
+        "vwap_m1": c_closed + 3.0,
+        "atr_m1": 1.8,
+        "atr_m5": 5.4,
+        "adx_m5": 23.0,
+        "adx_m15": 24.0,
+        "adx_m15_closed": 24.0,
+        "eff_adx": 24.0,
+        "range_pos_pct": 18.0,
+        "m5_trend": "BULLISH",
+        "macro_bias": "BULLISH",
+        "h4_bias": "BULLISH",
+        "h4_closed_bias": "BULLISH",
+        "h1_strong_bull": True,
+        "h1_strong_bear": False,
+        "kaufman_er_m15": 0.42,
+        "m5_box_ready": True,
+        "m5_closed_ts": m5_closed_ts,
+        "m5_age_sec": m5_age_sec,
+        "m5_broker_min": m5_broker_min,
+        "m5_c_closed": c_closed,
+        "m5_o_closed": c_closed - 2.20,
+        "m5_h_closed": c_closed + 0.40,
+        "m5_l_closed": c_closed - 3.60,
+        "m5_rng_closed": 4.00,
+        "m5_bull_disp": True,
+        "m5_bear_disp": False,
+        "m5_sw_lo2": 3758.80,
+        "m5_sw_hi2": 3763.20,
+        "m5_rsi_closed": 41.0,
+        "m5_atr_closed": 5.40,
+        "m5_ema9_closed": 3761.90,
+        "m5_ema21_closed": 3761.20,
+        "m5_ema50_closed": 3760.10,
+        "m5_hi_24": 3774.00,
+        "m5_lo_24": 3760.00,
+        "m5_hi_48": 3782.00,
+        "m5_lo_48": 3760.00,
+        "m5_hi_72": 3785.00,
+        "m5_lo_72": 3760.00,
+        "price_a": 3760.00,
+        "price_b": 3782.00,
+        "magnet_label": "Techo Caja 4H",
+    }
+
+
+class WalkForwardRealM5EnginesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.acct_real = {
+            "login": 22779230,
+            "mode": "REAL",
+            "currency": "USC",
+            "balance": 2500.0,
+            "equity": 2500.0,
+            "free_margin": 2400.0,
+            "leverage": 500,
+            "trade_allowed": True,
+            "terminal_trade_allowed": True,
+            "server": "VantageMarkets-Live 5",
+            "name": "ProCent",
+        }
+        xs = np.linspace(3760.0, 3762.4, 40)
+        self.df_m1 = pd.DataFrame({
+            "time": [1796825100 - (40 - i) * 60 for i in range(40)],
+            "open": xs - 0.1,
+            "high": xs + 0.3,
+            "low": xs - 0.3,
+            "close": xs,
+            "volume": [100.0] * 40,
+        })
+
+    def test_v4_pro_real_approves_4h_trap_and_enforces_single_shot_m5(self):
+        arch = SmartV4Architect(risk_pct=1.8)
+        liq = _base_m5_liq()
+        tick = _gold_tick_usc(3762.40)
+        of = {"direction": 0, "spread_usd": 0.12, "reason": "OK"}
+
+        dec = arch.evaluate_v4_opportunity(
+            symbol="XAUUSD.pc",
+            tick=tick,
+            orderflow=of,
+            liq=liq,
+            account=self.acct_real,
+            open_positions=[],
+            df_m1=self.df_m1,
+            risk_pct=1.8,
+        )
+        self.assertTrue(dec["approved"], msg=dec)
+        self.assertEqual(dec["action"], "BUY")
+        self.assertEqual(dec["setup_name"], "V4M_4H_TRAP_KOLMOGOROV")
+        self.assertGreaterEqual(dec["sl_usd"], 5.50)
+        self.assertEqual(dec["breakeven_trigger_r"], 1.35)
+        self.assertFalse(dec["is_counter_trend"])
+        self.assertLessEqual(dec["lot_details"]["actual_risk_pct"], 2.0)
+
+        # La misma vela M5 no puede disparar una segunda orden
+        dup = arch.evaluate_v4_opportunity(
+            symbol="XAUUSD.pc",
+            tick=tick,
+            orderflow=of,
+            liq=liq,
+            account=self.acct_real,
+            open_positions=[],
+            df_m1=self.df_m1,
+            risk_pct=1.8,
+            last_exit_context={"m5_closed_ts": liq["m5_closed_ts"]},
+        )
+        self.assertFalse(dup["approved"])
+        self.assertEqual(dup["reason_code"], "vela_m5_ya_operada")
+
+        # Una vela M5 vieja (> 95s) no se persigue
+        stale_liq = dict(liq, m5_age_sec=140)
+        stale = arch.evaluate_v4_opportunity(
+            symbol="XAUUSD.pc",
+            tick=tick,
+            orderflow=of,
+            liq=stale_liq,
+            account=self.acct_real,
+            open_positions=[],
+            df_m1=self.df_m1,
+            risk_pct=1.8,
+        )
+        self.assertFalse(stale["approved"])
+        self.assertEqual(stale["reason_code"], "esperando_cierre_vela_m5")
+
+    def test_hft_real_approves_killzone_breakout_and_6h_sweep_via_committee(self):
+        hft_arch = HFTEntryArchitect(risk_pct=1.8, strategy_version="v3")
+        hft_comm = HFTCommittee(risk_pct=1.8, min_approve_score=80)
+        flow = {"ticks_per_sec": 4.0, "velocity_ratio": 1.25, "tick_delta_pct": 4.0, "absorption_state": "ACTIVE_FLOW", "current_spread_pips": 1.2}
+
+        # 1) 6H Liquidity Sweep
+        liq_sw = _base_m5_liq()
+        tick_sw = _gold_tick_usc(3762.40)
+        plan_sw = hft_arch.design_entry("XAUUSD.pc", tick_sw, flow, liq_sw, self.acct_real, risk_pct=1.8, strategy_version="v3")
+        self.assertTrue(plan_sw["success"], msg=plan_sw)
+        self.assertEqual(plan_sw["setup_name"], "HFT_6H_LIQUIDITY_SWEEP")
+        comm_sw = hft_comm.evaluate("XAUUSD.pc", tick_sw, flow, liq_sw, plan_sw, self.acct_real, [], session_info={"session": "NY"})
+        self.assertTrue(comm_sw["approved"], msg=comm_sw)
+
+        # 2) Killzone 2H Breakout Runner
+        liq_bo = _base_m5_liq(c_closed=3775.10)
+        liq_bo.update({
+            "m5_hi_24": 3774.00,
+            "m5_lo_48": 3755.00,
+            "m5_hi_48": 3788.00,
+            "m5_sw_lo2": 3771.50,
+            "m5_l_closed": 3771.80,
+            "m5_h_closed": 3775.40,
+            "m5_rng_closed": 3.60,
+            "range_pos_pct": 79.0,
+        })
+        tick_bo = _gold_tick_usc(3775.10)
+        plan_bo = hft_arch.design_entry("XAUUSD.pc", tick_bo, flow, liq_bo, self.acct_real, risk_pct=1.8, strategy_version="v3")
+        self.assertTrue(plan_bo["success"], msg=plan_bo)
+        self.assertEqual(plan_bo["setup_name"], "HFT_KILLZONE_BREAKOUT_RUNNER")
+        self.assertEqual(plan_bo["trade_style"], "TREND_RUNNER")
+        comm_bo = hft_comm.evaluate("XAUUSD.pc", tick_bo, flow, liq_bo, plan_bo, self.acct_real, [], session_info={"session": "NY"})
+        self.assertTrue(comm_bo["approved"], msg=comm_bo)
+
+    def test_macro_sniper_real_approves_dxy_confirmed_4h_trap_and_rejects_unconfirmed(self):
+        mac_arch = MacroSniperArchitect(risk_pct=1.8, profile="balanced")
+        mac_comm = MacroSniperCommittee(risk_pct=1.8)
+        liq = _base_m5_liq()
+        tick = _gold_tick_usc(3762.40)
+        flow = {"current_spread_pips": 1.2}
+
+        ll_ok = {
+            "success": True,
+            "dxy_source": "MT5_DIRECT_DXY",
+            "dxy_z_3m": -0.10,
+            "dxy_z_5m": -0.15,
+            "dxy_z_15m": -0.25,
+            "dxy_vs_ema20_bps": -3.2,
+            "yield_z_3m": 0.1,
+            "vix_level": 17.2,
+            "vix_regime": "NORMAL",
+            "lead_lag_gap_sigma": 0.65,
+            "macro_fair_pressure": 12.0,
+            "divergence_state": "BULLISH_TRAP_SWEEP",
+        }
+        # Incluso con event_mode_active=True pero block_standard_entries=False (mañana Pre-FOMC), usa el motor Walk-Forward M5
+        ev_pre = {"event_mode_active": True, "block_standard_entries": False}
+        plan = mac_arch.design_macro_entry(
+            "XAUUSD.pc", tick, flow, liq, ll_ok, self.acct_real, risk_pct=1.8, event_context=ev_pre
+        )
+        self.assertTrue(plan["success"], msg=plan)
+        self.assertEqual(plan["setup_name"], "MACRO_DXY_CONFIRMED_TRAP")
+        comm = mac_comm.evaluate("XAUUSD.pc", tick, ll_ok, liq, plan, self.acct_real, [])
+        self.assertTrue(comm["approved"], msg=comm)
+
+        # Si DXY sigue rompiendo fuerte al alza (dxy_z_15m = +1.40, +18 bps sobre EMA20), veta la compra en Oro
+        ll_bad = dict(ll_ok, dxy_z_15m=1.40, dxy_vs_ema20_bps=18.0)
+        plan_bad = mac_arch.design_macro_entry("XAUUSD.pc", tick, flow, liq, ll_bad, self.acct_real, risk_pct=1.8)
+        self.assertFalse(plan_bad["success"])
+
+    def test_supreme_director_blocks_counter_h1_fx_in_real_mode(self):
+        director = SupremeDirector(min_consensus_score=70)
+        verdict = director.audit_dossier(
+            connector=None,
+            symbol="GBPUSD",
+            account=self.acct_real,
+            open_positions=[],
+            market_scan={
+                "broker_symbol": "GBPUSD.pc",
+                "score": 78,
+                "current_price": 1.2750,
+                "macro_trend": "BULLISH",
+                "ema_respect": True,
+                "acceleration_ratio": 0.65,
+                "range_pos_pct": 58.0,
+                "range_pos_pct_24h": 56.0,
+                "dist_ema21_atr": 0.25,
+                "liquidity_sweep": "NONE",
+                "skill_heatmap": {"regime": "FLUJO_INTRADIA", "adx": 23.0},
+            },
+            macro_snap={"news": {"status": "CLEAR"}, "macro_score_for_gold": 0},
+            entry_plan={
+                "success": True,
+                "symbol": "GBPUSD.pc",
+                "action": "SELL",
+                "entry_price": 1.2750,
+                "optimal_sl": 1.2775,
+                "optimal_tp": 1.2698,
+                "target_1_to_2": 1.2700,
+                "recommended_lot": 0.15,
+            },
+            debate_res={"verdict": "SELL", "consensus_score": 80, "risk_approved": True},
+            execute_if_approved=False,
+            persist_immediately=False,
+        )
+        self.assertFalse(verdict["approved"])
+        self.assertTrue(any("Rigor Cuenta REAL FX" in r for r in verdict["veto_reasons"]), msg=verdict)
+
+
+if __name__ == "__main__":
+    unittest.main()

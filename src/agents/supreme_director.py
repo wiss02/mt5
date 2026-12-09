@@ -347,6 +347,26 @@ class SupremeDirector:
                     "detail": f"Eficiencia direccional M15 válida (ER={er_m15 * 100:.0f}%, cruces EMA21={whip_12}).",
                 })
 
+        # En Cuenta REAL: prohibido operar pares FX mayores contra la tendencia H1 (salvo barrido extremo 6h en EURUSD)
+        is_real_dir = str(account.get("mode", "")).upper() == "REAL" or str(account.get("currency", "")).upper() == "USC"
+        h1_macro_tr = str(market_scan.get("macro_trend") or "").upper()
+        sym_up_dir = resolved_sym.upper()
+        rp_fx_chk = float(range_pos if range_pos is not None else 50.0)
+        has_m15_sweep = str(market_scan.get("liquidity_sweep") or "NONE") != "NONE"
+        eur_extreme_sweep_ok = (
+            "EURUSD" in sym_up_dir
+            and has_m15_sweep
+            and ((proposed_action == "BUY" and rp_fx_chk <= 22.0) or (proposed_action == "SELL" and rp_fx_chk >= 78.0))
+        )
+        if is_real_dir and any(fx in sym_up_dir for fx in ("GBPUSD", "USDJPY", "EURUSD")) and h1_macro_tr in ("BULLISH", "BEARISH") and not eur_extreme_sweep_ok:
+            if (proposed_action == "BUY" and h1_macro_tr == "BEARISH") or (proposed_action == "SELL" and h1_macro_tr == "BULLISH"):
+                msg_fx_h1 = (
+                    f"Rigor Cuenta REAL FX: {resolved_sym} bloqueado en {proposed_action} contra tendencia H1 ({h1_macro_tr}). "
+                    f"En Forex REAL solo se opera a favor de H1 (o barrido extremo 6h confirmado en EURUSD)."
+                )
+                checklist.append({"filter": "Alineación H1 Estricta FX (REAL)", "passed": False, "detail": msg_fx_h1})
+                veto_reasons.append(msg_fx_h1)
+
         if regime == "RANGO_LATERAL" and adx_val < 18.0 and accel_ratio < 0.75:
             msg_reg = f"Skill smc-liquidity-lens: Régimen RANGO_LATERAL (ADX {adx_val} < 18.0) con baja aceleración ({accel_ratio}x ATR). Evitando trampa lateral."
             checklist.append({"filter": "Skill: smc-liquidity-lens (Régimen & Liquidez)", "passed": False, "detail": msg_reg})

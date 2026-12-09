@@ -152,6 +152,7 @@ class NexusHFTEngine:
         self.guardian_actions: List[Dict[str, Any]] = []
         self._entry_cooldowns: Dict[Tuple[int, str, str], float] = {}
         self._last_exit_by_login: Dict[int, Dict[str, Any]] = {}
+        self._last_exec_m5_ts_by_login: Dict[int, int] = {}
         self._prev_open_tickets_by_login: Dict[int, set[int]] = {}
 
         self.fast_cycles: int = 0
@@ -508,6 +509,7 @@ class NexusHFTEngine:
             )
 
             raw_exit_ctx = self._last_exit_by_login.get(login)
+            exec_m5_ts = int(self._last_exec_m5_ts_by_login.get(login, 0) or 0)
             last_exit_ctx = None
             if isinstance(raw_exit_ctx, dict) and raw_exit_ctx.get("mono"):
                 last_exit_ctx = {
@@ -515,7 +517,10 @@ class NexusHFTEngine:
                     "exit_price": raw_exit_ctx.get("exit_price"),
                     "age_sec": round(max(0.0, time.monotonic() - float(raw_exit_ctx["mono"])), 1),
                     "outcome": raw_exit_ctx.get("outcome"),
+                    "m5_closed_ts": exec_m5_ts,
                 }
+            elif exec_m5_ts > 0:
+                last_exit_ctx = {"m5_closed_ts": exec_m5_ts}
 
             entry_plan = self.entry_architect.design_entry(
                 symbol=broker_sym,
@@ -743,6 +748,8 @@ class NexusHFTEngine:
 
         ticket = int(order_res["ticket"])
         login = int(account.get("login") or 0)
+        if int(entry_plan.get("m5_closed_ts") or 0) > 0:
+            self._last_exec_m5_ts_by_login[login] = int(entry_plan["m5_closed_ts"])
         acct_mode = str(account.get("mode", self.connector.active_mode))
         acct_ccy = str(account.get("currency", "USD"))
 

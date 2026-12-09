@@ -75,9 +75,13 @@ class HFTCommittee:
         )
         has_sustained_field = "sustained_delta_pct" in tick_flow
         sustained_delta = float(tick_flow.get("sustained_delta_pct", delta) or 0.0)
+        wf_m5_ok = bool(entry_plan.get("walkforward_m5_validated"))
         tape_score = 0
         if action in ("BUY", "SELL"):
-            tape_score = 32 if (tape_aligned and vel >= 1.15) else (24 if tape_aligned else 10)
+            if wf_m5_ok:
+                tape_score = 32 if tape_aligned else 26
+            else:
+                tape_score = 32 if (tape_aligned and vel >= 1.15) else (24 if tape_aligned else 10)
             if tape_aligned and sustained_pulses >= 2:
                 tape_score = min(34, tape_score + 4)
         tape_msg = (
@@ -144,12 +148,13 @@ class HFTCommittee:
         if is_real_acct_gate:
             gold_trend_cont = bool(
                 ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
-                and eff_adx >= 28.0
-                and tight_ema_pullback
-                and ((action == "BUY" and m5_trend_pre == "BULLISH") or (action == "SELL" and m5_trend_pre == "BEARISH"))
+                and (
+                    (eff_adx >= 28.0 and tight_ema_pullback and ((action == "BUY" and m5_trend_pre == "BULLISH") or (action == "SELL" and m5_trend_pre == "BEARISH")))
+                    or (wf_m5_ok and setup_nm == "HFT_KILLZONE_BREAKOUT_RUNNER")
+                )
             )
-            min_s_gate = 45.0 if is_oil else (22.0 if gold_trend_cont else 35.0)
-            max_b_gate = 82.0 if gold_trend_cont else 75.0
+            min_s_gate = 45.0 if is_oil else ((18.0 if wf_m5_ok else 22.0) if gold_trend_cont else (0.0 if (wf_m5_ok and setup_nm == "HFT_6H_LIQUIDITY_SWEEP") else 35.0))
+            max_b_gate = (82.0 if not wf_m5_ok else 85.0) if gold_trend_cont else (100.0 if (wf_m5_ok and setup_nm == "HFT_6H_LIQUIDITY_SWEEP") else 75.0)
         else:
             gold_trend_cont = bool(
                 ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
@@ -212,7 +217,7 @@ class HFTCommittee:
             str(account.get("mode", "")).upper() == "REAL"
             or str(account.get("currency", "")).upper() == "USC"
         )
-        if is_real_acct and action in ("BUY", "SELL") and "kaufman_er_m1" in liq_map:
+        if is_real_acct and action in ("BUY", "SELL") and "kaufman_er_m1" in liq_map and not wf_m5_ok:
             er_m1_val = float(liq_map.get("kaufman_er_m1", 0.35) or 0.0)
             if er_m1_val < 0.18 and eff_adx < 18.0 and str(liq_map.get("micro_sweep", "NONE")) == "NONE":
                 veto_reasons.append(
@@ -289,7 +294,7 @@ class HFTCommittee:
             effective_min_score = max(effective_min_score, 86)
 
         setup_score = int(entry_plan.get("setup_score", 0) or 0)
-        bonus_align = 20 if (tape_aligned and entry_plan.get("success")) else 8
+        bonus_align = 20 if ((tape_aligned or wf_m5_ok) and entry_plan.get("success")) else 8
         raw_score = min(100, round(0.45 * setup_score + tape_score + liq_score * 0.5 + bonus_align))
         if not entry_plan.get("success"):
             raw_score = min(raw_score, 45)

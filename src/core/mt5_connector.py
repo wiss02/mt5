@@ -475,6 +475,7 @@ class MT5Connector:
             "spread_pips": round(max(0.0, spread_pips), 2),
             "pip_size": pip_sz,
             "time": datetime.fromtimestamp(tick.time),
+            "broker_time": int(getattr(tick, "time", 0) or 0),
             "time_utc": tick_time_utc,
             "digits": info.digits,
             "point": info.point,

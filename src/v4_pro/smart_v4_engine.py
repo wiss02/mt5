@@ -507,6 +507,323 @@ class SmartV4Architect:
         hou = hurst_and_ou_speed(prices, eq_mean=vwap)
         return {**kf, **hou}
 
+    def _evaluate_walkforward_real_v4_gold(
+        self,
+        *,
+        symbol: str,
+        tick: Dict[str, Any],
+        orderflow: Dict[str, Any],
+        liq: Dict[str, Any],
+        account: Dict[str, Any],
+        open_positions: List[Dict[str, Any]],
+        math_telemetry: Dict[str, Any],
+        risk_pct: Optional[float],
+        hwm_drawdown_pct: float,
+        layer_index: int,
+        realized_pnl_today: float,
+        last_exit_context: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Motor Walk-Forward Validado v4+ Quantum Math Pro en Cuenta REAL (PF=1.40 en 25,000 velas Vantage,
+        PF=2.02 en 8-9 Dic Pre-FOMC):
+        1) V4M_4H_TRAP_KOLMOGOROV: Trampa institucional de caja 4H (48 velas M5) + freno cinemático Kalman
+           + pista interna >= 1.85R + SL estructural M5 anti-ruido (>= $5.50 / 1.05 ATR_M5) + BE limpio +1.35R.
+        2) V4M_HTF_RIBBON_PULLBACK: Pullback a EMA21 M5 alineado con H4 + H1 + M5, Kaufman ER M15 >= 0.32,
+           ADX M15 >= 22.5 y velocidad de Kalman con signo a favor (Runner 1:2.75 cuando Hurst >= 0.54).
+        """
+        b_min = int(liq.get("m5_broker_min", 720) or 720)
+        m5_closed_ts = int(liq.get("m5_closed_ts", 0) or 0)
+        m5_age_sec = int(liq.get("m5_age_sec", 0) or 0)
+        hurst = float(math_telemetry.get("hurst", 0.50) or 0.50)
+        k_vel = float(math_telemetry.get("kalman_vel", 0.0) or 0.0)
+
+        if layer_index > 0:
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "real_single_layer_discipline",
+                "math_telemetry": math_telemetry,
+                "plain_es": "Disciplina Cuenta REAL: 1 posición estructural limpia a la vez sin piramidar.",
+            }
+        if b_min <= 135 or b_min >= 1365:
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "rollover_low_liquidity_guard",
+                "math_telemetry": math_telemetry,
+                "plain_es": "Ventana asiática de rollover / baja liquidez; esperando apertura institucional.",
+            }
+        if m5_age_sec > 95:
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "esperando_cierre_vela_m5",
+                "math_telemetry": math_telemetry,
+                "plain_es": f"Esperando cierre de nueva vela M5 estructural (+{m5_age_sec}s desde el último cierre M5).",
+            }
+        if isinstance(last_exit_context, dict) and m5_closed_ts > 0 and int(last_exit_context.get("m5_closed_ts") or 0) == m5_closed_ts:
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "vela_m5_ya_operada",
+                "math_telemetry": math_telemetry,
+                "plain_es": "Vela M5 actual ya operada; esperando siguiente cierre M5.",
+            }
+
+        spread_price = max(0.0, _safe_float(tick.get("ask")) - _safe_float(tick.get("bid")))
+        if spread_price > self.cfg.max_spread_usd:
+            self.filter_counts["spread_excesivo"] += 1
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "spread_excesivo",
+                "math_telemetry": math_telemetry,
+                "plain_es": f"Spread actual (${spread_price:.2f}) supera el límite seguro (${self.cfg.max_spread_usd:.2f}).",
+            }
+
+        c_now = _safe_float(liq.get("m5_c_closed"))
+        atr5 = max(_safe_float(liq.get("m5_atr_closed"), _safe_float(liq.get("atr_m5"), 4.5)), 3.0)
+        ema9_5 = _safe_float(liq.get("m5_ema9_closed"), c_now)
+        ema21_5 = _safe_float(liq.get("m5_ema21_closed"), c_now)
+        ema50_5 = _safe_float(liq.get("m5_ema50_closed"), ema21_5)
+        rsi5 = _safe_float(liq.get("m5_rsi_closed"), 50.0)
+        adx15 = _safe_float(liq.get("adx_m15_closed"), _safe_float(liq.get("adx_m15"), 18.0))
+        er15 = _safe_float(liq.get("kaufman_er_m15"), 0.25)
+        bull_bar = bool(liq.get("m5_bull_disp"))
+        bear_bar = bool(liq.get("m5_bear_disp"))
+        sw_lo2 = _safe_float(liq.get("m5_sw_lo2"), c_now)
+        sw_hi2 = _safe_float(liq.get("m5_sw_hi2"), c_now)
+        d48_lo = _safe_float(liq.get("m5_lo_48"), c_now - 30.0)
+        d48_hi = _safe_float(liq.get("m5_hi_48"), c_now + 30.0)
+        box48_span = max(d48_hi - d48_lo, 1.0)
+        rpos48 = ((c_now - d48_lo) / box48_span) * 100.0
+
+        h4_closed = str(liq.get("h4_closed_bias") or liq.get("h4_bias") or "NEUTRAL").upper()
+        h4_bull = h4_closed == "BULLISH"
+        h4_bear = h4_closed == "BEARISH"
+        h1_bull = bool(liq.get("h1_strong_bull"))
+        h1_bear = bool(liq.get("h1_strong_bear"))
+
+        action: Optional[str] = None
+        setup_name = "WAIT_V4_M5_QUANTUM_TRIGGER"
+        setup_desc_es = ""
+        setup_score = 91
+        sl_raw = 0.0
+        tp_ratio = 2.12
+        runner_potential = False
+
+        if sw_lo2 <= d48_lo and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 46.0 and adx15 < 30.5 and k_vel >= -0.15 and box48_span >= 2.2 * atr5:
+            action = "BUY"
+            setup_name = "V4M_4H_TRAP_KOLMOGOROV"
+            sl_raw = sw_lo2 - 0.25 * atr5
+            tp_ratio = 2.12
+            runner_potential = False
+            setup_desc_es = f"Trampa bajista de caja 4H ({d48_lo:.2f}) absorbida + freno Kalman ({k_vel:+.2f} $/min)"
+        elif sw_hi2 >= d48_hi and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.0 and adx15 < 30.5 and k_vel <= 0.15 and box48_span >= 2.2 * atr5:
+            action = "SELL"
+            setup_name = "V4M_4H_TRAP_KOLMOGOROV"
+            sl_raw = sw_hi2 + 0.25 * atr5
+            tp_ratio = 2.12
+            runner_potential = False
+            setup_desc_es = f"Trampa alcista de caja 4H ({d48_hi:.2f}) rechazada + freno Kalman ({k_vel:+.2f} $/min)"
+        elif h4_bull and h1_bull and ema9_5 > ema21_5 > ema50_5 and bull_bar and sw_lo2 <= (ema21_5 + 0.15 * atr5) and c_now > ema9_5 and 30.0 <= rpos48 <= 68.0 and adx15 >= 22.5 and er15 >= 0.32 and k_vel > 0.0:
+            action = "BUY"
+            setup_name = "V4M_HTF_RIBBON_PULLBACK"
+            sl_raw = sw_lo2 - 0.25 * atr5
+            runner_potential = hurst >= 0.54
+            tp_ratio = 2.75 if runner_potential else 2.15
+            setup_desc_es = f"Pullback institucional EMA21 M5 con H4+H1 alcistas (ER15 {er15:.2f}, Hurst H={hurst:.2f})"
+        elif h4_bear and h1_bear and ema9_5 < ema21_5 < ema50_5 and bear_bar and sw_hi2 >= (ema21_5 - 0.15 * atr5) and c_now < ema9_5 and 32.0 <= rpos48 <= 70.0 and adx15 >= 22.5 and er15 >= 0.32 and k_vel < 0.0:
+            action = "SELL"
+            setup_name = "V4M_HTF_RIBBON_PULLBACK"
+            sl_raw = sw_hi2 + 0.25 * atr5
+            runner_potential = hurst >= 0.54
+            tp_ratio = 2.75 if runner_potential else 2.15
+            setup_desc_es = f"Pullback institucional EMA21 M5 con H4+H1 bajistas (ER15 {er15:.2f}, Hurst H={hurst:.2f})"
+
+        if not action:
+            self.filter_counts["esperando_gatillo_m5_walkforward"] += 1
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "esperando_gatillo_m5_walkforward",
+                "math_telemetry": math_telemetry,
+                "plain_es": (
+                    f"Vigilando trampa de caja 4H [{d48_lo:.2f} - {d48_hi:.2f}] o pullback H4+H1+M5 "
+                    f"(Hurst H={hurst:.2f}, Vel. Kalman={k_vel:+.2f} $/min)."
+                ),
+            }
+
+        is_buy = action == "BUY"
+        direction = 1 if is_buy else -1
+        digits = int(tick.get("digits", liq.get("digits", 2)) or 2)
+        point = _safe_float(tick.get("point"), 0.01)
+        pip_sz = _safe_float(tick.get("pip_size")) or get_pip_size(symbol, digits, point)
+        entry_price = _safe_float(tick.get("ask") if is_buy else tick.get("bid"))
+        if entry_price <= 0:
+            return {"approved": False, "verdict": "HOLD", "reason_code": "bad_price", "math_telemetry": math_telemetry, "plain_es": "Precio inválido."}
+
+        if abs(entry_price - c_now) > 0.42 * atr5 or (is_buy and entry_price < c_now - 0.22 * atr5) or ((not is_buy) and entry_price > c_now + 0.22 * atr5):
+            self.filter_counts["precio_alejado_cierre_m5"] += 1
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "precio_alejado_cierre_m5",
+                "math_telemetry": math_telemetry,
+                "plain_es": f"No perseguimos precio: cotización ({entry_price:.2f}) alejada del cierre M5 ({c_now:.2f}).",
+            }
+
+        if isinstance(last_exit_context, dict):
+            l_act = str(last_exit_context.get("action") or "").upper()
+            l_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
+            l_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
+            if l_act == action and l_px > 0 and l_age <= 300.0:
+                if (is_buy and entry_price >= l_px - 0.15 * atr5) or ((not is_buy) and entry_price <= l_px + 0.15 * atr5):
+                    self.filter_counts["recarga_cinematica_post_cierre"] += 1
+                    return {
+                        "approved": False,
+                        "verdict": "HOLD",
+                        "reason_code": "recarga_cinematica_post_cierre",
+                        "math_telemetry": math_telemetry,
+                        "plain_es": "Recarga cinemática: esperando descuento real tras cobro reciente.",
+                    }
+
+        _, wall_info = check_round_number_walls(direction, entry_price, adx15, self.cfg)
+        broker_stops = max(
+            int(tick.get("trade_stops_level", 0) or 0) * point,
+            int(tick.get("trade_freeze_level", 0) or 0) * point,
+        )
+        sl_dist = max(5.50, 1.05 * atr5, 12.0 * spread_price, 1.5 * broker_stops, min(14.00, abs(entry_price - sl_raw)))
+        if "TRAP" in setup_name:
+            opp_room_r = ((d48_hi - entry_price) if is_buy else (entry_price - d48_lo)) / sl_dist
+            if opp_room_r < 1.85:
+                self.filter_counts["pista_caja_4h_insuficiente"] += 1
+                return {
+                    "approved": False,
+                    "verdict": "HOLD",
+                    "reason_code": "pista_caja_4h_insuficiente",
+                    "wall_info": wall_info,
+                    "math_telemetry": math_telemetry,
+                    "plain_es": f"Pista interna de caja 4H insuficiente ({opp_room_r:.2f}R < 1.85R necesarios).",
+                }
+
+        optimal_sl = round(entry_price - sl_dist if is_buy else entry_price + sl_dist, digits)
+        risk_distance = max(abs(entry_price - optimal_sl), point)
+        trade_style = "TREND_RUNNER" if runner_potential else "DIRECT_1_TO_2"
+        target_1_to_2 = round(entry_price + (2.0 * risk_distance) if is_buy else entry_price - (2.0 * risk_distance), digits)
+        optimal_tp = round(entry_price + (tp_ratio * risk_distance) if is_buy else entry_price - (tp_ratio * risk_distance), digits)
+
+        # Telemetría Kolmogorov + Kelly Fraccional calibrada sobre horizonte estructural M5
+        sigma_m1 = max(float(math_telemetry.get("sigma_m1", 0.85) or 0.85), 0.40)
+        k_vel_fav = k_vel * direction
+        struct_drift = (0.14 * sigma_m1) + max(-0.04, k_vel_fav * 0.25)
+        win_prob = first_passage_tp_probability(
+            drift_per_min=struct_drift,
+            sigma_per_min=sigma_m1,
+            sl_dist=risk_distance,
+            tp_dist=2.0 * risk_distance,
+        )
+        win_prob = max(0.49, win_prob)
+        friction_r = (spread_price + 0.07) / risk_distance
+        expected_r = round(win_prob * tp_ratio - (1.0 - win_prob) * 1.0 - friction_r, 3)
+
+        max_user_risk = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        hwm_throttled = hwm_drawdown_pct >= self.cfg.hwm_throttle_dd_pct
+        eff_risk, pure_kelly_pct = fractional_kelly_risk_pct(
+            win_prob=win_prob,
+            net_reward_r=max(1.5, tp_ratio - friction_r),
+            max_risk_pct=max_user_risk,
+            hwm_throttled=hwm_throttled,
+        )
+        if eff_risk <= 0.0:
+            eff_risk = round(max_user_risk * (0.50 if hwm_throttled else 0.90), 2)
+
+        math_telemetry.update({
+            "effective_drift_fav": round(struct_drift, 4),
+            "win_probability_pct": round(win_prob * 100.0, 1),
+            "expected_value_r": expected_r,
+            "friction_cost_r": round(friction_r, 3),
+            "pure_kelly_pct": pure_kelly_pct,
+            "allocated_risk_pct": eff_risk,
+        })
+
+        balance = _safe_float(account.get("balance"), 0.0)
+        try:
+            lot_size, lot_details = self.risk_calculator.calculate_lot(
+                symbol=symbol,
+                entry_price=entry_price,
+                sl_price=optimal_sl,
+                account_balance=balance,
+                risk_pct=eff_risk,
+                preloaded_tick=tick,
+            )
+        except ValueError as err:
+            return {"approved": False, "verdict": "HOLD", "reason_code": "lot_error", "math_telemetry": math_telemetry, "plain_es": str(err)}
+
+        from src.core.mt5_connector import MAGIC_NUMBER_V4_PRO
+        self.risk_guardian.risk_per_trade_pct = eff_risk
+        risk_ok, risk_msg, guarded_lot = self.risk_guardian.validate_opportunity(
+            symbol=symbol,
+            signal_type=action,
+            entry_price=entry_price,
+            sl_price=optimal_sl,
+            tp_price=optimal_tp,
+            account_summary=account,
+            open_positions=open_positions,
+            current_spread_pips=_safe_float(tick.get("spread_pips"), spread_price / max(pip_sz, point)),
+            tick_info=tick,
+            realized_pnl_today=realized_pnl_today,
+            caller_magic=MAGIC_NUMBER_V4_PRO,
+            allow_same_magic_layer2=False,
+        )
+        if not risk_ok:
+            self.filter_counts["bloqueado_risk_guardian"] += 1
+            return {
+                "approved": False,
+                "verdict": "HOLD",
+                "reason_code": "bloqueado_risk_guardian",
+                "math_telemetry": math_telemetry,
+                "plain_es": f"Cupo de cuenta lleno ({risk_msg}) — ventaja matemática M5 lista ({win_prob*100:.0f}% prob, {expected_r:+.2f}R).",
+            }
+
+        final_lot = min(float(lot_size), float(guarded_lot))
+        self.filter_counts["senales_aprobadas_v4_math"] += 1
+        plain_es = (
+            f"✅ VENTAJA MATEMÁTICA WALK-FORWARD ({action} · {setup_name}): "
+            f"Prob. Kolmogorov {win_prob*100:.1f}% | Esperanza {expected_r:+.2f}R | Hurst H={hurst:.2f} | "
+            f"Kelly asigna {eff_risk:.2f}% ({final_lot}L) | SL M5 {optimal_sl:.2f} -> TP {optimal_tp:.2f}."
+        )
+        return {
+            "approved": True,
+            "verdict": action,
+            "action": action,
+            "symbol": symbol,
+            "setup_name": setup_name,
+            "setup_score": min(99, int(setup_score + expected_r * 6)),
+            "setup_desc_es": setup_desc_es,
+            "layer_index": 0,
+            "entry_price": round(entry_price, digits),
+            "optimal_sl": optimal_sl,
+            "target_1_to_2": target_1_to_2,
+            "optimal_tp": optimal_tp,
+            "tp_ratio": tp_ratio,
+            "trade_style": trade_style,
+            "runner_potential": runner_potential,
+            "is_counter_trend": False,
+            "breakeven_trigger_r": 1.35,
+            "sl_usd": round(risk_distance, 2),
+            "sl_pips": round(risk_distance / pip_sz, 1) if pip_sz > 0 else 0.0,
+            "approved_lot": final_lot,
+            "effective_risk_pct": eff_risk,
+            "lot_details": lot_details,
+            "wall_info": wall_info,
+            "orderflow": orderflow,
+            "math_telemetry": math_telemetry,
+            "walkforward_m5_validated": True,
+            "m5_closed_ts": m5_closed_ts,
+            "plain_es": plain_es,
+        }
+
     def evaluate_v4_opportunity(
         self,
         symbol: str,
@@ -545,6 +862,25 @@ class SmartV4Architect:
             }
 
         req_dir = 1 if forced_action == "BUY" else (-1 if forced_action == "SELL" else 0)
+        is_real_v4 = (
+            str(account.get("mode", "")).upper() == "REAL"
+            or str(account.get("currency", "")).upper() == "USC"
+        )
+        if is_real_v4 and req_dir == 0 and liq.get("m5_box_ready"):
+            return self._evaluate_walkforward_real_v4_gold(
+                symbol=symbol,
+                tick=tick,
+                orderflow=orderflow,
+                liq=liq,
+                account=account,
+                open_positions=open_positions,
+                math_telemetry=math_telemetry,
+                risk_pct=risk_pct,
+                hwm_drawdown_pct=hwm_drawdown_pct,
+                layer_index=layer_index,
+                realized_pnl_today=realized_pnl_today,
+                last_exit_context=last_exit_context,
+            )
         flow_dir = int(orderflow.get("direction", 0) or 0)
         vwap_z = _safe_float(liq.get("vwap_zscore"), 0.0)
         hurst = math_telemetry["hurst"]

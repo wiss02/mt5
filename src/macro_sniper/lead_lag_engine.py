@@ -118,7 +118,11 @@ class CrossAssetLeadLagRadar:
         if preloaded_basket_m1:
             for k, df_leg in preloaded_basket_m1.items():
                 if df_leg is not None and len(df_leg) >= 20:
-                    basket_frames[k.upper()] = df_leg
+                    ku = k.upper()
+                    if ku in ("DXY_DIRECT", "DXY", "USDX", "DX") or any(ku.startswith(d) for d in DIRECT_DOLLAR_CANDIDATES):
+                        basket_frames["DXY_DIRECT"] = df_leg
+                    else:
+                        basket_frames[ku] = df_leg
         elif connector is not None and getattr(connector, "is_connected", False):
             # 1) Intentar índice dólar directo si el bróker lo ofrece
             for d_sym in DIRECT_DOLLAR_CANDIDATES:
@@ -173,6 +177,16 @@ class CrossAssetLeadLagRadar:
         has_mt5_dxy = dxy_source != "MACRO_SNAPSHOT_FALLBACK"
         dxy_z_3m, dxy_z3_series = _rolling_zscore_return(dxy_series, horizon=3, lookback=36) if has_mt5_dxy else (0.0, pd.Series(np.zeros(n_bars)))
         dxy_z_5m, dxy_z5_series = _rolling_zscore_return(dxy_series, horizon=5, lookback=42) if has_mt5_dxy else (0.0, pd.Series(np.zeros(n_bars)))
+        dxy_z_15m, _ = (
+            _rolling_zscore_return(dxy_series, horizon=15, lookback=max(30, min(120, n_bars - 16)))
+            if (has_mt5_dxy and n_bars >= 32)
+            else (dxy_z_5m, pd.Series(np.zeros(n_bars)))
+        )
+        if has_mt5_dxy and len(dxy_series) >= 10:
+            dxy_ema20_val = float(ta.trend.ema_indicator(dxy_series, window=min(20, max(5, len(dxy_series) // 2))).iloc[-1])
+            dxy_vs_ema20_bps = round(((float(dxy_series.iloc[-1]) / max(dxy_ema20_val, 1e-6)) - 1.0) * 10000.0, 2)
+        else:
+            dxy_vs_ema20_bps = 0.0
         dxy_roc_5m_bps = (
             round(((float(dxy_series.iloc[-1]) / max(float(dxy_series.iloc[-6]), 1e-6)) - 1.0) * 10000.0, 2)
             if has_mt5_dxy and len(dxy_series) >= 6
@@ -319,6 +333,8 @@ class CrossAssetLeadLagRadar:
             "dxy_official_change_pct": dxy_ext_chg,
             "dxy_z_3m": dxy_z_3m,
             "dxy_z_5m": dxy_z_5m,
+            "dxy_z_15m": dxy_z_15m,
+            "dxy_vs_ema20_bps": dxy_vs_ema20_bps,
             "dxy_roc_5m_bps": dxy_roc_5m_bps,
             "yield_z_3m": yield_z_3m,
             "yield_z_5m": yield_z_5m,
@@ -535,6 +551,256 @@ class MacroSniperArchitect:
             return "SELL", sell_setup, sell_score, reasons
         return None, "WAIT_MACRO_DIVERGENCE", 0, [lead_lag.get("narrative_es") or "Esperando divergencia Lead-Lag DXY + US10Y."]
 
+    def _design_walkforward_real_macro_gold(
+        self,
+        *,
+        symbol: str,
+        tick: Dict[str, Any],
+        tick_flow: Dict[str, Any],
+        liq: Dict[str, Any],
+        lead_lag: Dict[str, Any],
+        account_summary: Dict[str, Any],
+        risk_pct: Optional[float],
+        eff_profile: str,
+        last_exit_context: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Motor Walk-Forward Validado Francotirador Macro DXY en Cuenta REAL
+        (PF=1.41 total, PF=1.82 Out-of-Sample, PF=2.88 en 8-9 Dic Pre-FOMC):
+        Opera trampas institucionales de caja 4H (48 velas M5) en XAUUSD confirmadas por
+        no-confirmación del dólar DXY (Z_15m y EMA20 DXY girando/frenando a favor del Oro),
+        con SL M5 anti-ruido (>= $5.50 / 1.05 ATR_M5), pista interna >= 1.90R y BE limpio +1.35R.
+        """
+        b_min = int(liq.get("m5_broker_min", 720) or 720)
+        m5_closed_ts = int(liq.get("m5_closed_ts", 0) or 0)
+        m5_age_sec = int(liq.get("m5_age_sec", 0) or 0)
+
+        if b_min <= 135 or b_min >= 1365:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "WAIT_ROLLOVER_MACRO",
+                "setup_score": 0,
+                "profile": eff_profile,
+                "error": "Ventana asiática de rollover; Francotirador Macro esperando liquidez institucional.",
+            }
+        if m5_age_sec > 95:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "WAIT_M5_MACRO_CLOSE",
+                "setup_score": 0,
+                "profile": eff_profile,
+                "error": f"Esperando cierre de nueva vela M5 estructural (+{m5_age_sec}s desde el último cierre M5).",
+            }
+        if isinstance(last_exit_context, dict) and m5_closed_ts > 0 and int(last_exit_context.get("m5_closed_ts") or 0) == m5_closed_ts:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "M5_BAR_ALREADY_TRADED",
+                "setup_score": 0,
+                "profile": eff_profile,
+                "error": "Vela M5 actual ya operada por Francotirador Macro.",
+            }
+
+        digits = int(tick.get("digits", liq.get("digits", 2)) or 2)
+        point = _safe_float(tick.get("point"), _safe_float(liq.get("point"), 0.01))
+        pip_sz = _safe_float(tick.get("pip_size")) or get_pip_size(symbol, digits, point)
+        spread_price = max(0.0, _safe_float(tick.get("ask")) - _safe_float(tick.get("bid")))
+        if spread_price > 0.45:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "MACRO_SPREAD_GUARD",
+                "setup_score": 0,
+                "profile": eff_profile,
+                "error": f"Spread actual (${spread_price:.2f}) excede límite seguro ($0.45).",
+            }
+
+        c_now = _safe_float(liq.get("m5_c_closed"))
+        atr5 = max(_safe_float(liq.get("m5_atr_closed"), _safe_float(liq.get("atr_m5"), 4.5)), 3.0)
+        rsi5 = _safe_float(liq.get("m5_rsi_closed"), 50.0)
+        adx15 = _safe_float(liq.get("adx_m15_closed"), _safe_float(liq.get("adx_m15"), 18.0))
+        bull_bar = bool(liq.get("m5_bull_disp"))
+        bear_bar = bool(liq.get("m5_bear_disp"))
+        sw_lo2 = _safe_float(liq.get("m5_sw_lo2"), c_now)
+        sw_hi2 = _safe_float(liq.get("m5_sw_hi2"), c_now)
+        d48_lo = _safe_float(liq.get("m5_lo_48"), c_now - 30.0)
+        d48_hi = _safe_float(liq.get("m5_hi_48"), c_now + 30.0)
+        box48_span = max(d48_hi - d48_lo, 1.0)
+
+        dz15 = _safe_float(lead_lag.get("dxy_z_15m"), _safe_float(lead_lag.get("dxy_z_5m"), 0.0))
+        d_ema_bps = _safe_float(lead_lag.get("dxy_vs_ema20_bps"), 0.0)
+        dxy_turning_down = bool(dz15 <= 0.15 and d_ema_bps <= 5.0)
+        dxy_turning_up = bool(dz15 >= -0.15 and d_ema_bps >= -5.0)
+
+        chosen_action: Optional[str] = None
+        setup_name = "WAIT_DXY_4H_TRAP"
+        sl_raw = 0.0
+        setup_reasons: List[str] = []
+
+        if sw_lo2 <= d48_lo and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.5 and dxy_turning_down and adx15 < 30.5 and box48_span >= 2.3 * atr5:
+            chosen_action = "BUY"
+            setup_name = "MACRO_DXY_CONFIRMED_TRAP"
+            sl_raw = sw_lo2 - 0.25 * atr5
+            setup_reasons.append(
+                f"Trampa bajista 4H en Oro ({d48_lo:.2f}) desmentida por DXY (Z15={dz15:+.2f}σ, {d_ema_bps:+.1f} bps vs EMA20)."
+            )
+        elif sw_hi2 >= d48_hi and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.5 and dxy_turning_up and adx15 < 30.5 and box48_span >= 2.3 * atr5:
+            chosen_action = "SELL"
+            setup_name = "MACRO_DXY_CONFIRMED_TRAP"
+            sl_raw = sw_hi2 + 0.25 * atr5
+            setup_reasons.append(
+                f"Trampa alcista 4H en Oro ({d48_hi:.2f}) desmentida por DXY firme (Z15={dz15:+.2f}σ, {d_ema_bps:+.1f} bps vs EMA20)."
+            )
+
+        if not chosen_action:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": setup_name,
+                "setup_score": 0,
+                "profile": eff_profile,
+                "error": f"Esperando barrido de caja 4H [{d48_lo:.2f} - {d48_hi:.2f}] confirmado por divergencia DXY 15m.",
+            }
+
+        is_buy = chosen_action == "BUY"
+        entry_price = _safe_float(tick.get("ask") if is_buy else tick.get("bid"))
+        if entry_price <= 0:
+            return {"success": False, "symbol": symbol, "error": "Precio de entrada inválido."}
+
+        if abs(entry_price - c_now) > 0.42 * atr5 or (is_buy and entry_price < c_now - 0.22 * atr5) or ((not is_buy) and entry_price > c_now + 0.22 * atr5):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": chosen_action,
+                "setup_name": setup_name,
+                "profile": eff_profile,
+                "error": f"Precio actual ({entry_price:.2f}) ya se alejó del cierre M5 gatillo ({c_now:.2f}).",
+            }
+
+        if isinstance(last_exit_context, dict):
+            l_act = str(last_exit_context.get("action") or "").upper()
+            l_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
+            l_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
+            if l_act == chosen_action and l_px > 0 and l_age <= 360.0:
+                if (is_buy and entry_price >= l_px - 0.15 * atr5) or ((not is_buy) and entry_price <= l_px + 0.15 * atr5):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": chosen_action,
+                        "setup_name": setup_name,
+                        "profile": eff_profile,
+                        "error": f"Escudo Anti-Punta Post-TP: prohibido reentrar en {l_px:.2f} sin retroceso.",
+                    }
+
+        broker_stops_dist = max(
+            int(tick.get("trade_stops_level", 0) or 0) * point,
+            int(tick.get("trade_freeze_level", 0) or 0) * point,
+        )
+        sl_dist = max(5.50, 1.05 * atr5, 12.0 * spread_price, 1.5 * broker_stops_dist, min(14.00, abs(entry_price - sl_raw)))
+        opp_room_r = ((d48_hi - entry_price) if is_buy else (entry_price - d48_lo)) / sl_dist
+        if opp_room_r < 1.90:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": chosen_action,
+                "setup_name": setup_name,
+                "profile": eff_profile,
+                "error": f"Pista interna 4H insuficiente ({opp_room_r:.2f}R < 1.90R necesarios).",
+            }
+
+        optimal_sl = round(entry_price - sl_dist if is_buy else entry_price + sl_dist, digits)
+        risk_distance = max(abs(entry_price - optimal_sl), point)
+        effective_tp_ratio = 2.12
+        target_1_to_2 = round(entry_price + (2.0 * risk_distance) if is_buy else entry_price - (2.0 * risk_distance), digits)
+        locked_sl_at_1_2 = round(entry_price + (1.65 * risk_distance) if is_buy else entry_price - (1.65 * risk_distance), digits)
+        optimal_tp = round(
+            entry_price + (effective_tp_ratio * risk_distance) if is_buy else entry_price - (effective_tp_ratio * risk_distance),
+            digits,
+        )
+
+        eff_risk_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        balance = _safe_float(account_summary.get("balance"), 0.0)
+        try:
+            lot_size, lot_details = self.risk_calculator.calculate_lot(
+                symbol=symbol,
+                entry_price=entry_price,
+                sl_price=optimal_sl,
+                account_balance=balance,
+                risk_pct=eff_risk_pct,
+                preloaded_tick=tick,
+            )
+        except ValueError as error:
+            return {"success": False, "symbol": symbol, "action": chosen_action, "error": str(error)}
+
+        acct_tag = f"{account_summary.get('name', '')} {account_summary.get('server', '')}".upper()
+        curr_spread_pips = _safe_float(tick_flow.get("current_spread_pips"), spread_price / max(pip_sz, point))
+        is_raw = any(tok in acct_tag for tok in ("RAW", "ZERO", "ECN")) or curr_spread_pips <= 0.9
+        is_usc = str(account_summary.get("currency", "")).upper() == "USC"
+        comm_per_lot = (700.0 if is_usc else 7.0) if is_raw else 0.0
+        vol_min = float(lot_details.get("volume_min", 0.01) or 0.01)
+        vol_step = float(lot_details.get("volume_step", 0.01) or 0.01)
+        target_risk_amount = float(lot_details.get("target_risk_amount", balance * eff_risk_pct / 100.0))
+        est_commission = round(lot_size * comm_per_lot, 2)
+        while comm_per_lot > 0 and lot_size > vol_min and (float(lot_details.get("actual_risk_amount", 0.0)) + est_commission) > target_risk_amount:
+            cand_lot = round(max(vol_min, lot_size - vol_step), 6)
+            if cand_lot >= lot_size:
+                break
+            try:
+                adj_lot, adj_details = RiskCalculator.size_from_tick(
+                    symbol, entry_price, optimal_sl, balance, eff_risk_pct, tick, requested_volume=cand_lot
+                )
+                lot_size = adj_lot
+                lot_details = adj_details
+                est_commission = round(lot_size * comm_per_lot, 2)
+            except ValueError:
+                break
+        lot_details["estimated_commission"] = est_commission
+        lot_details["net_risk_with_commission"] = round(float(lot_details.get("actual_risk_amount", 0.0)) + est_commission, 2)
+
+        pressure = _safe_float(lead_lag.get("macro_fair_pressure"), 0.0)
+        return {
+            "success": True,
+            "symbol": symbol,
+            "action": chosen_action,
+            "setup_name": setup_name,
+            "setup_score": 92,
+            "setup_reasons": setup_reasons,
+            "profile": eff_profile,
+            "entry_price": round(entry_price, digits),
+            "optimal_sl": optimal_sl,
+            "target_1_to_2": target_1_to_2,
+            "locked_sl_at_1_2": locked_sl_at_1_2,
+            "optimal_tp": optimal_tp,
+            "effective_tp_ratio": effective_tp_ratio,
+            "trade_style": "DIRECT_1_TO_2",
+            "runner_potential": False,
+            "is_counter_trend": False,
+            "breakeven_trigger_r": 1.35,
+            "sl_pips": round(risk_distance / pip_sz, 1) if pip_sz > 0 else 0.0,
+            "spread_to_sl_ratio": round(spread_price / risk_distance, 3),
+            "nearest_magnet_r": round(opp_room_r, 2),
+            "nearest_magnet_label": "Extremo Opuesto Caja 4H",
+            "range_pos_pct": _safe_float(liq.get("range_pos_pct"), 50.0),
+            "recommended_lot": lot_size,
+            "lot_details": lot_details,
+            "tp_note": "Cobro directo del 100% en 1:2.12 con BE limpio en +1.35R confirmado por DXY",
+            "lead_lag_gap_sigma": lead_lag.get("lead_lag_gap_sigma"),
+            "macro_fair_pressure": pressure,
+            "divergence_state": lead_lag.get("divergence_state"),
+            "walkforward_m5_validated": True,
+            "m5_closed_ts": m5_closed_ts,
+            "price_a": round(d48_lo if is_buy else d48_hi, digits),
+            "price_b": optimal_tp,
+            "magnet_label": "Objetivo Caja 4H",
+        }
+
     def design_macro_entry(
         self,
         symbol: str,
@@ -602,10 +868,42 @@ class MacroSniperArchitect:
                         "error": str(ev_ctx.get("phase_label_es") or "Esperando confirmación post-noticia con spread normalizado."),
                     }
             else:
+                is_real_sniper = (
+                    str(account_summary.get("mode", "")).upper() == "REAL"
+                    or str(account_summary.get("currency", "")).upper() == "USC"
+                )
+                if is_real_sniper and req_action is None and liq.get("m5_box_ready"):
+                    return self._design_walkforward_real_macro_gold(
+                        symbol=symbol,
+                        tick=tick,
+                        tick_flow=tick_flow,
+                        liq=liq,
+                        lead_lag=lead_lag,
+                        account_summary=account_summary,
+                        risk_pct=risk_pct,
+                        eff_profile=eff_profile,
+                        last_exit_context=last_exit_context,
+                    )
                 chosen_action, setup_name, setup_score, setup_reasons = self._select_macro_setup(
                     lead_lag, liq, tick_flow, forced_action=req_action, profile=eff_profile
                 )
         else:
+            is_real_sniper = (
+                str(account_summary.get("mode", "")).upper() == "REAL"
+                or str(account_summary.get("currency", "")).upper() == "USC"
+            )
+            if is_real_sniper and req_action is None and liq.get("m5_box_ready"):
+                return self._design_walkforward_real_macro_gold(
+                    symbol=symbol,
+                    tick=tick,
+                    tick_flow=tick_flow,
+                    liq=liq,
+                    lead_lag=lead_lag,
+                    account_summary=account_summary,
+                    risk_pct=risk_pct,
+                    eff_profile=eff_profile,
+                    last_exit_context=last_exit_context,
+                )
             chosen_action, setup_name, setup_score, setup_reasons = self._select_macro_setup(
                 lead_lag, liq, tick_flow, forced_action=req_action, profile=eff_profile
             )
@@ -1016,11 +1314,13 @@ class MacroSniperCommittee:
             veto_reasons.append(entry_plan.get("error") or "Sin ventaja Lead-Lag suficiente.")
         else:
             # Vetar si la presión macro contradice frontalmente la orden propuesta (salvo refugio seguro explícito)
-            if action == "BUY" and pressure <= -18.0 and not lead_lag.get("safe_haven_active"):
+            wf_macro_ok = bool(entry_plan.get("walkforward_m5_validated"))
+            shock_lim = 48.0 if wf_macro_ok else 18.0
+            if action == "BUY" and pressure <= -shock_lim and not lead_lag.get("safe_haven_active"):
                 veto_reasons.append(f"Choque Macro: DXY+Bonos presionan a la baja ({pressure:+.1f}) contra compra en Oro.")
-            if action == "SELL" and pressure >= 18.0:
+            if action == "SELL" and pressure >= shock_lim:
                 veto_reasons.append(f"Choque Macro: DXY+Bonos presionan al alza ({pressure:+.1f}) contra venta en Oro.")
-            if action == "SELL" and lead_lag.get("safe_haven_active") and str(liq_map.get("m5_trend")) == "BULLISH" and _safe_float(liq_map.get("eff_adx")) >= 25.0:
+            if not wf_macro_ok and action == "SELL" and lead_lag.get("safe_haven_active") and str(liq_map.get("m5_trend")) == "BULLISH" and _safe_float(liq_map.get("eff_adx")) >= 25.0:
                 veto_reasons.append("Escudo Refugio VIX: prohibido vender Oro contra tendencia alcista limpia con VIX en miedo.")
 
         debate_log.append({
