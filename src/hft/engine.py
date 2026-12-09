@@ -725,7 +725,8 @@ class NexusHFTEngine:
             pass
 
         cd_key = (login, RiskGuardian._clean_base_symbol(canon_symbol), action.upper())
-        cd_sec = 10.0 if self.strategy_version == "v3" else 30.0
+        is_real_mode = acct_mode.upper() == "REAL" or acct_ccy.upper() == "USC"
+        cd_sec = 180.0 if is_real_mode else (10.0 if self.strategy_version == "v3" else 30.0)
         self._entry_cooldowns[cd_key] = time.monotonic() + cd_sec
 
         msg = (

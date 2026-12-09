@@ -189,7 +189,17 @@ class HFTCommittee:
                 f"Chispazo efímero de cinta sin persistencia de Order Flow (delta sostenido {sustained_delta:+.1f}%)."
             )
 
-        # Revisar lecciones HIGH de DuckDB aplicables al símbolo
+        # Modo Cuenta REAL: elevar exigencia en todas las versiones HFT (v1/v2/v3) contra ruido lateral
+        is_real_acct = (
+            str(account.get("mode", "")).upper() == "REAL"
+            or str(account.get("currency", "")).upper() == "USC"
+        )
+        if is_real_acct and action in ("BUY", "SELL") and "kaufman_er_m1" in liq_map:
+            er_m1_val = float(liq_map.get("kaufman_er_m1", 0.35) or 0.0)
+            if er_m1_val < 0.18 and eff_adx < 18.0 and str(liq_map.get("micro_sweep", "NONE")) == "NONE":
+                veto_reasons.append(
+                    f"Rigor Cuenta REAL HFT: mercado sin eficiencia direccional (ER {er_m1_val:.2f} < 0.18, ADX {eff_adx:.1f} < 18)."
+                )
         for lesson in (recent_lessons or []):
             sev = str(lesson.get("severity", "")).upper()
             l_sym = str(lesson.get("symbol", "")).upper()
@@ -252,9 +262,13 @@ class HFTCommittee:
             "text": f"[{risk_model}] {risk_reason}",
         })
 
-        # Nodo 5: HFTApexDirector (Mejora #4: umbral selectivo >= 85 en Sesión Asiática)
+        # Nodo 5: HFTApexDirector (umbral selectivo >= 85 en Sesión Asiática y >= 86 en Cuenta REAL)
         is_asia = (session_info or {}).get("session") == "ASIA"
-        effective_min_score = max(self.min_approve_score, 85) if is_asia else self.min_approve_score
+        effective_min_score = self.min_approve_score
+        if is_asia:
+            effective_min_score = max(effective_min_score, 85)
+        if is_real_acct:
+            effective_min_score = max(effective_min_score, 86)
 
         setup_score = int(entry_plan.get("setup_score", 0) or 0)
         bonus_align = 20 if (tape_aligned and entry_plan.get("success")) else 8
