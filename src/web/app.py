@@ -1177,13 +1177,16 @@ class PanelServer(ThreadingHTTPServer):
                     self.auto_trade_enabled = bool(prev_data.get("auto_trade", False))
                     if str(prev_data.get("mode", "")).upper() in ("DEMO", "REAL"):
                         prev_mode = str(prev_data["mode"]).upper()
+                        self.service.connector.active_mode = prev_mode
         except Exception:
             pass
 
         try:
-            t_path = TERMINAL_CONFIGS.get(prev_mode, {}).get("path")
-            if t_path and _is_terminal_process_running(t_path):
-                self.service.connect(prev_mode)
+            for cand_mode in (prev_mode, "REAL" if prev_mode != "REAL" else "DEMO"):
+                t_path = TERMINAL_CONFIGS.get(cand_mode, {}).get("path")
+                if t_path and _is_terminal_process_running(t_path):
+                    self.service.connect(cand_mode)
+                    break
         except Exception:
             pass
 

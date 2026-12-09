@@ -1131,6 +1131,7 @@ class NexusHFTEngine:
                     self.auto_trade = bool(prev.get("auto_trade", False))
                     if str(prev.get("mode", "")).upper() in ("DEMO", "REAL"):
                         prev_mode = str(prev["mode"]).upper()
+                        self.connector.active_mode = prev_mode
                     if prev.get("risk_pct") is not None:
                         self.set_risk_pct(float(prev["risk_pct"]))
                     if prev.get("strategy_version") in ("v1", "v2", "v3"):
@@ -1138,14 +1139,15 @@ class NexusHFTEngine:
                         self.entry_architect.strategy_version = self.strategy_version
         except Exception:
             pass
-        t_path = TERMINAL_CONFIGS.get(prev_mode, {}).get("path")
-        if t_path and _is_terminal_process_running(t_path):
-            if self.connect(prev_mode):
-                try:
-                    self.scan_all_microstructure(auto_execute=False)
-                except Exception:
-                    pass
-                return True
+        for cand_mode in (prev_mode, "REAL" if prev_mode != "REAL" else "DEMO"):
+            t_path = TERMINAL_CONFIGS.get(cand_mode, {}).get("path")
+            if t_path and _is_terminal_process_running(t_path):
+                if self.connect(cand_mode):
+                    try:
+                        self.scan_all_microstructure(auto_execute=False)
+                    except Exception:
+                        pass
+                    return True
         return False
 
     def start_background_threads(self) -> None:
