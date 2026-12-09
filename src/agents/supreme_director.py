@@ -347,8 +347,16 @@ class SupremeDirector:
                     "detail": f"Eficiencia direccional M15 válida (ER={er_m15 * 100:.0f}%, cruces EMA21={whip_12}).",
                 })
 
-        # En Cuenta REAL: prohibido operar pares FX mayores contra la tendencia H1 (salvo barrido extremo 6h en EURUSD)
+        # En Cuenta REAL: prohibido caer al scoring heurístico legado sin Walk-Forward M15 validado y prohibido FX contra-H1
         is_real_dir = str(account.get("mode", "")).upper() == "REAL" or str(account.get("currency", "")).upper() == "USC"
+        if is_real_dir and "walkforward_m15_sweep" in market_scan and not bool(market_scan.get("walkforward_m15_sweep")):
+            msg_wf_real = (
+                f"Rigor Walk-Forward Cuenta REAL (8000 · Consenso Opus High): {resolved_sym} rechazado en {proposed_action} "
+                f"por no provenir de un barrido institucional M15 de 6H validado (walkforward_m15_sweep=False; "
+                f"prohibido caer en silencio al scoring heurístico antiguo en REAL)."
+            )
+            checklist.append({"filter": "Validación Walk-Forward M15 (Cuenta REAL)", "passed": False, "detail": msg_wf_real})
+            veto_reasons.append(msg_wf_real)
         h1_macro_tr = str(market_scan.get("macro_trend") or "").upper()
         sym_up_dir = resolved_sym.upper()
         rp_fx_chk = float(range_pos if range_pos is not None else 50.0)

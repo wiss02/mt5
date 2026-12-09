@@ -438,11 +438,45 @@ class GoldV4ProOrchestrator:
             }
 
     def _execute_locked(self, broker_symbol: str, decision: Dict[str, Any], account: Dict[str, Any]) -> Dict[str, Any]:
+        from src.core.cfd_gold_arbitrator import (
+            confirm_gold_m5_fill,
+            evaluate_opus_circuit_breaker,
+            release_gold_m5_claim,
+            try_claim_gold_m5_slot,
+        )
+
         action = decision["action"]
         lot = float(decision["approved_lot"])
         sl = float(decision["optimal_sl"])
         tp = float(decision["optimal_tp"])
         req_px = float(decision["entry_price"])
+        login_exec = int(account.get("login") or 0)
+        m5_ts = int(decision.get("m5_closed_ts") or 0)
+        m5_age = float((self.last_microstructure or {}).get("m5_age_sec") or 0.0)
+
+        cb = evaluate_opus_circuit_breaker(
+            account=account,
+            tick={"bid": req_px, "ask": req_px},
+            candidate_signal=decision,
+        )
+        if cb.get("blocked"):
+            self._push_event("GUARDIAN", cb["reason_es"])
+            return {"success": False, "error": cb["reason_es"], "shadow_only": bool(cb.get("shadow_only"))}
+        if float(cb.get("risk_multiplier", 1.0)) < 1.0:
+            v_step = float((decision.get("lot_details") or {}).get("volume_step", 0.01) or 0.01)
+            v_min = float((decision.get("lot_details") or {}).get("volume_min", 0.01) or 0.01)
+            lot = round(max(v_min, int((lot * float(cb["risk_multiplier"])) / v_step) * v_step), 2)
+
+        claim = try_claim_gold_m5_slot(
+            account_login=login_exec,
+            m5_closed_ts=m5_ts,
+            bot_id="V4_8040",
+            m5_age_sec=m5_age,
+        )
+        if not claim.get("allowed"):
+            self._push_event("GUARDIAN", claim["reason_es"])
+            return {"success": False, "error": claim["reason_es"]}
+
         layer_tag = f"L{int(decision.get('layer_index', 0)) + 1}"
         comment = f"V4P-{layer_tag}-{int(decision.get('setup_score', 86))}"
 
@@ -471,9 +505,11 @@ class GoldV4ProOrchestrator:
                 expected_login=account.get("login"),
             )
         if not res.get("success"):
+            release_gold_m5_claim(login_exec, m5_ts, "V4_8040")
             err = res.get("error", "Error ejecutando orden v4+.")
             self._push_event("ERROR", err)
             return {"success": False, "error": err}
+        confirm_gold_m5_fill(login_exec, m5_ts, "V4_8040")
 
         fill_px = float(res.get("price", req_px))
         direction = 1 if action == "BUY" else -1

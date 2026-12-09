@@ -104,6 +104,7 @@ def gold_or_duplicate_symbol_veto(
     caller_magic: int | None = None,
     allow_same_magic_layer2: bool = False,
     max_gold_positions: int = 2,
+    require_risk_free: bool = False,
 ) -> str | None:
     """
     Control de duplicidad por activo con Doble Cupo VIP Especial para el Oro (XAUUSD):
@@ -146,6 +147,12 @@ def gold_or_duplicate_symbol_veto(
 
     if is_position_risk_free(p0):
         return None
+
+    if require_risk_free:
+        return (
+            f"2.º Cupo VIP Oro REAL bloqueado (Opus High): la 1.ª posición en {p0.get('symbol')} aún no tiene su SL "
+            f"asegurado en Break-Even real; prohibido duplicar riesgo desprotegido en Cuenta REAL."
+        )
 
     p0_open = float(p0.get("price_open") or 0.0)
     ref_px = float(current_price or p0.get("current_price") or 0.0)
@@ -556,7 +563,11 @@ class RiskGuardian:
         if cap_veto:
             return False, cap_veto, 0.0
 
-        # 3. Duplicidad por Activo (máx 1 en secundarios, hasta 2 entradas especiales VIP en XAUUSD)
+        # 3. Duplicidad por Activo (máx 1 en secundarios; en REAL el 2.º cupo XAUUSD exige 1.ª posición ya en Break-Even)
+        is_real_acct = (
+            str(account_summary.get("mode", "")).upper() == "REAL"
+            or str(account_summary.get("currency", "")).upper() == "USC"
+        )
         dup_veto = gold_or_duplicate_symbol_veto(
             symbol,
             signal_type,
@@ -564,6 +575,7 @@ class RiskGuardian:
             current_price=entry_price,
             caller_magic=caller_magic,
             allow_same_magic_layer2=allow_same_magic_layer2,
+            require_risk_free=is_real_acct,
         )
         if dup_veto:
             return False, dup_veto, 0.0

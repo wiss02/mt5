@@ -349,11 +349,16 @@ class NexusHFTEngine:
         if cap_msg:
             return False, cap_msg
 
+        is_real_acct = (
+            str(account.get("mode", "")).upper() == "REAL"
+            or str(account.get("currency", "")).upper() == "USC"
+        )
         dup_msg = gold_or_duplicate_symbol_veto(
             clean_target,
             action,
             open_positions,
             caller_magic=MAGIC_NUMBER_HFT,
+            require_risk_free=is_real_acct,
         )
         if dup_msg:
             return False, dup_msg
@@ -728,9 +733,42 @@ class NexusHFTEngine:
         if RiskCalculator.is_oil_symbol(broker_symbol) and action.upper() == "BUY":
             return {"success": False, "error": "Regla Petróleo: Prohibido BUY en Petróleo."}
 
+        from src.core.cfd_gold_arbitrator import (
+            confirm_gold_m5_fill,
+            evaluate_opus_circuit_breaker,
+            release_gold_m5_claim,
+            try_claim_gold_m5_slot,
+        )
+
         lot = float(committee_res.get("approved_lot") or entry_plan.get("recommended_lot") or 0.0)
         sl = float(entry_plan["optimal_sl"])
         tp = float(entry_plan["optimal_tp"])
+        login_hft = int(account.get("login") or 0)
+        m5_ts = int(entry_plan.get("m5_closed_ts") or 0)
+
+        cb = evaluate_opus_circuit_breaker(
+            account=account,
+            tick={"bid": float(entry_plan.get("entry_price") or 0.0), "ask": float(entry_plan.get("entry_price") or 0.0)},
+            candidate_signal=entry_plan,
+        )
+        if cb.get("blocked"):
+            self._push_event("SHIELD", cb["reason_es"], symbol=canon_symbol)
+            return {"success": False, "error": cb["reason_es"], "shadow_only": bool(cb.get("shadow_only"))}
+        if float(cb.get("risk_multiplier", 1.0)) < 1.0:
+            v_step = float((entry_plan.get("lot_details") or {}).get("volume_step", 0.01) or 0.01)
+            v_min = float((entry_plan.get("lot_details") or {}).get("volume_min", 0.01) or 0.01)
+            lot = round(max(v_min, int((lot * float(cb["risk_multiplier"])) / v_step) * v_step), 2)
+
+        claim = try_claim_gold_m5_slot(
+            account_login=login_hft,
+            m5_closed_ts=m5_ts,
+            bot_id="HFT_8020",
+            m5_age_sec=1.0,
+        )
+        if not claim.get("allowed"):
+            self._push_event("SHIELD", claim["reason_es"], symbol=canon_symbol)
+            return {"success": False, "error": claim["reason_es"]}
+
         is_runner = bool(entry_plan.get("runner_potential", False))
         tag_prefix = "HFT-R" if is_runner else "HFT-D"
         score = int(committee_res.get("hft_score", 80) or 80)
@@ -761,9 +799,11 @@ class NexusHFTEngine:
                 expected_login=account.get("login"),
             )
         if not order_res.get("success"):
+            release_gold_m5_claim(login_hft, m5_ts, "HFT_8020")
             err = order_res.get("error", "Error enviando orden HFT a MT5.")
             self._push_event("ERROR", f"{broker_symbol} {action} falló: {err}", symbol=canon_symbol)
             return {"success": False, "error": err}
+        confirm_gold_m5_fill(login_hft, m5_ts, "HFT_8020")
 
         ticket = int(order_res["ticket"])
         login = int(account.get("login") or 0)

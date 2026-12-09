@@ -434,6 +434,150 @@ class WalkForwardRealM5EnginesTests(unittest.TestCase):
         self.assertTrue(dec_exc["approved"], msg=dec_exc)
         self.assertLessEqual(dec_exc["effective_risk_pct"], 1.05)
 
+    def test_opus_round5_debate_consensus_8000_wf_gate_win32_shm_and_circuit_breaker(self):
+        from pathlib import Path
+        import tempfile
+        from src.agents.risk_guardian import gold_or_duplicate_symbol_veto
+        from src.core.cfd_gold_arbitrator import (
+            confirm_gold_m5_fill,
+            evaluate_opus_circuit_breaker,
+            release_gold_m5_claim,
+            try_claim_gold_m5_slot,
+        )
+
+        # P2: En Cuenta REAL, 8000 (SupremeDirector) veta cualquier señal sin walkforward_m15_sweep=True
+        director = SupremeDirector(min_consensus_score=70)
+        base_scan = {
+            "broker_symbol": "USOUSD.pc",
+            "score": 88,
+            "current_price": 68.50,
+            "macro_trend": "BEARISH",
+            "ema_respect": True,
+            "acceleration_ratio": 0.65,
+            "range_pos_pct": 72.0,
+            "range_pos_pct_24h": 70.0,
+            "dist_ema21_atr": 0.30,
+            "liquidity_sweep": "BEAR_SWEEP",
+            "skill_heatmap": {"regime": "FLUJO_INTRADIA", "adx": 24.0},
+            "walkforward_m15_sweep": False,
+        }
+        oil_plan = {
+            "success": True,
+            "symbol": "USOUSD.pc",
+            "action": "SELL",
+            "entry_price": 68.50,
+            "optimal_sl": 69.10,
+            "optimal_tp": 67.25,
+            "target_1_to_2": 67.30,
+            "recommended_lot": 0.10,
+        }
+        v_legacy = director.audit_dossier(
+            connector=None,
+            symbol="USOUSD",
+            account=self.acct_real,
+            open_positions=[],
+            market_scan=base_scan,
+            macro_snap={"news": {"status": "CLEAR"}, "macro_score_for_gold": 0},
+            entry_plan=oil_plan,
+            debate_res={"verdict": "SELL", "consensus_score": 85, "risk_approved": True},
+            execute_if_approved=False,
+            persist_immediately=False,
+        )
+        self.assertFalse(v_legacy["approved"])
+        self.assertTrue(any("Rigor Walk-Forward Cuenta REAL (8000" in r for r in v_legacy["veto_reasons"]), msg=v_legacy)
+
+        v_wf_ok = director.audit_dossier(
+            connector=None,
+            symbol="USOUSD",
+            account=self.acct_real,
+            open_positions=[],
+            market_scan=dict(base_scan, walkforward_m15_sweep=True),
+            macro_snap={"news": {"status": "CLEAR"}, "macro_score_for_gold": 0},
+            entry_plan=oil_plan,
+            debate_res={"verdict": "SELL", "consensus_score": 85, "risk_approved": True},
+            execute_if_approved=False,
+            persist_immediately=False,
+        )
+        self.assertTrue(v_wf_ok["approved"], msg=v_wf_ok)
+
+        # P3-A: En Cuenta REAL, +$1.80 flotante SIN SL en Break-Even NO abre 2.º cupo desprotegido en Oro
+        unprotected_gold = [{"symbol": "XAUUSD.pc", "type": "BUY", "price_open": 3760.00, "sl": 3753.50, "profit": 18.0, "magic": 998920}]
+        veto_real = gold_or_duplicate_symbol_veto(
+            "XAUUSD.pc", "BUY", unprotected_gold, current_price=3761.80, caller_magic=998899, require_risk_free=True
+        )
+        self.assertIsNotNone(veto_real)
+        self.assertIn("Break-Even real", veto_real)
+
+        protected_gold = [{"symbol": "XAUUSD.pc", "type": "BUY", "price_open": 3760.00, "sl": 3760.80, "profit": 95.0, "magic": 998920}]
+        self.assertIsNone(
+            gold_or_duplicate_symbol_veto(
+                "XAUUSD.pc", "BUY", protected_gold, current_price=3769.50, caller_magic=998899, require_risk_free=True
+            )
+        )
+
+        # P3-B: Mutex Nativo Win32 + Memoria Compartida en RAM impide doble disparo en el mismo cierre M5
+        test_login = 99227799
+        m5_ts = 1796830500
+        c1 = try_claim_gold_m5_slot(account_login=test_login, m5_closed_ts=m5_ts, bot_id="V4_8040", apply_priority_stagger=False)
+        self.assertTrue(c1["allowed"])
+        c2 = try_claim_gold_m5_slot(account_login=test_login, m5_closed_ts=m5_ts, bot_id="MACRO_8030", apply_priority_stagger=False)
+        self.assertFalse(c2["allowed"])
+        release_gold_m5_claim(test_login, m5_ts, "V4_8040")
+        c3 = try_claim_gold_m5_slot(account_login=test_login, m5_closed_ts=m5_ts, bot_id="HFT_8020", apply_priority_stagger=False)
+        self.assertTrue(c3["allowed"])
+        confirm_gold_m5_fill(test_login, m5_ts, "HFT_8020")
+        c4 = try_claim_gold_m5_slot(account_login=test_login, m5_closed_ts=m5_ts, bot_id="MACRO_8030", apply_priority_stagger=False)
+        self.assertFalse(c4["allowed"])
+
+        # P4: Cortacircuitos calibrado empíricamente (Freno Suave 4.5% -> 0.50x, Apagado Duro 6.0% y Modo Sombra PF_20 < 0.78 -> 6 virtuales PF >= 1.20)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sf = Path(tmpdir) / "guard.json"
+            # Seed HWM = 2500.0
+            cb0 = evaluate_opus_circuit_breaker(account=dict(self.acct_real, balance=2500.0, equity=2500.0), state_file=sf)
+            self.assertFalse(cb0["blocked"])
+            self.assertEqual(cb0["risk_multiplier"], 1.0)
+
+            # DD = 4.8% (>= 4.5%) -> Freno Suave 0.50x
+            cb_soft = evaluate_opus_circuit_breaker(account=dict(self.acct_real, balance=2380.0, equity=2380.0), state_file=sf)
+            self.assertFalse(cb_soft["blocked"])
+            self.assertEqual(cb_soft["risk_multiplier"], 0.50)
+
+            # DD = 6.4% (>= 6.0%) -> Apagado Duro REAL
+            cb_hard = evaluate_opus_circuit_breaker(account=dict(self.acct_real, balance=2340.0, equity=2340.0), state_file=sf)
+            self.assertTrue(cb_hard["blocked"])
+            self.assertFalse(cb_hard["shadow_only"])
+
+            # PF_20 < 0.78 -> Activa Modo Sombra Virtual y exige 6 virtuales con PF >= 1.20 para desbloquear sin perder 2 semanas OOS
+            sf_sh = Path(tmpdir) / "guard_sh.json"
+            bad_20 = [-45.0] * 15 + [80.0] * 5  # wins=400, losses=675 -> PF = 0.593 < 0.78
+            cb_sh = evaluate_opus_circuit_breaker(
+                account=self.acct_real,
+                tick={"bid": 3760.0, "ask": 3760.12},
+                recent_real_pnls=bad_20,
+                candidate_signal={"action": "BUY", "entry_price": 3760.12, "optimal_sl": 3754.0, "optimal_tp": 3773.1, "m5_closed_ts": 1001},
+                state_file=sf_sh,
+            )
+            self.assertTrue(cb_sh["blocked"])
+            self.assertTrue(cb_sh["shadow_only"])
+
+            # Simular 6 victorias virtuales consecutivas -> desbloquea Modo Sombra automáticamente
+            for idx in range(1, 8):
+                px = 3760.0 + (idx * 20.0)
+                res_loop = evaluate_opus_circuit_breaker(
+                    account=self.acct_real,
+                    tick={"bid": px, "ask": px + 0.12},
+                    candidate_signal={
+                        "action": "BUY",
+                        "entry_price": px + 0.12,
+                        "optimal_sl": px - 6.0,
+                        "optimal_tp": px + 13.0,
+                        "m5_closed_ts": 1000 + idx,
+                    },
+                    state_file=sf_sh,
+                )
+            self.assertFalse(res_loop["blocked"], msg=res_loop)
+            self.assertEqual(res_loop["risk_multiplier"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
