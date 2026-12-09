@@ -634,9 +634,16 @@ class MacroSniperArchitect:
         d72_lo = _safe_float(liq.get("m5_lo_72"), d48_lo)
         d72_hi = _safe_float(liq.get("m5_hi_72"), d48_hi)
         box48_span = max(d48_hi - d48_lo, 1.0)
+        box72_span = max(d72_hi - d72_lo, 1.0)
+        rpos72 = ((c_now - d72_lo) / box72_span) * 100.0
+        rng5 = max(_safe_float(liq.get("m5_rng_closed"), 0.0), 0.10)
+        vol_rel5 = _safe_float(liq.get("m5_vol_rel_closed"), 1.0)
+        r1_vol_climax_ok = (vol_rel5 >= 0.82) and (rng5 <= 1.40 * atr5)
 
         h4_closed = str(liq.get("h4_closed_bias") or liq.get("h4_bias") or "NEUTRAL").upper()
         h4_slope = _safe_float(liq.get("h4_ema50_slope"), 0.0)
+        h1_bull = bool(liq.get("h1_strong_bull"))
+        h1_bear = bool(liq.get("h1_strong_bear"))
         pen_buy = (d48_lo - sw_lo2) / atr5
         pen_sell = (sw_hi2 - d48_hi) / atr5
         h4_buy_ok = (h4_closed == "BULLISH") or (h4_slope >= -1.5) or (sw_lo2 <= d72_lo)
@@ -650,22 +657,35 @@ class MacroSniperArchitect:
         chosen_action: Optional[str] = None
         setup_name = "WAIT_DXY_4H_TRAP"
         sl_raw = 0.0
+        counter_strong_h1_exc = False
         setup_reasons: List[str] = []
 
-        if sw_lo2 <= d48_lo and pen_buy <= 0.78 and h4_buy_ok and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.5 and dxy_turning_down and adx15 < 30.5 and box48_span >= 2.3 * atr5:
-            chosen_action = "BUY"
-            setup_name = "MACRO_DXY_CONFIRMED_TRAP"
-            sl_raw = sw_lo2 - 0.25 * atr5
-            setup_reasons.append(
-                f"Trampa 4H acotada en Oro ({d48_lo:.2f}) + H4 firme + divergencia DXY (Z15={dz15:+.2f}σ, {d_ema_bps:+.1f} bps)."
-            )
-        elif sw_hi2 >= d48_hi and pen_sell <= 0.78 and h4_sell_ok and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.5 and dxy_turning_up and adx15 < 30.5 and box48_span >= 2.3 * atr5:
-            chosen_action = "SELL"
-            setup_name = "MACRO_DXY_CONFIRMED_TRAP"
-            sl_raw = sw_hi2 + 0.25 * atr5
-            setup_reasons.append(
-                f"Trampa 4H acotada en Oro ({d48_hi:.2f}) + H4 bajista + divergencia DXY (Z15={dz15:+.2f}σ, {d_ema_bps:+.1f} bps)."
-            )
+        if r1_vol_climax_ok and sw_lo2 <= d48_lo and pen_buy <= 0.78 and h4_buy_ok and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.5 and dxy_turning_down and adx15 < 30.5 and box48_span >= 2.3 * atr5:
+            if h1_bear:
+                if sw_lo2 <= d72_lo or rpos72 <= 28.0:
+                    chosen_action = "BUY"
+                    counter_strong_h1_exc = True
+            else:
+                chosen_action = "BUY"
+            if chosen_action == "BUY":
+                setup_name = "MACRO_DXY_CONFIRMED_TRAP"
+                sl_raw = sw_lo2 - 0.25 * atr5
+                setup_reasons.append(
+                    f"Trampa 4H acotada en Oro ({d48_lo:.2f}, vol {vol_rel5:.2f}x) + divergencia DXY (Z15={dz15:+.2f}σ)."
+                )
+        elif r1_vol_climax_ok and sw_hi2 >= d48_hi and pen_sell <= 0.78 and h4_sell_ok and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.5 and dxy_turning_up and adx15 < 30.5 and box48_span >= 2.3 * atr5:
+            if h1_bull:
+                if sw_hi2 >= d72_hi or rpos72 >= 72.0:
+                    chosen_action = "SELL"
+                    counter_strong_h1_exc = True
+            else:
+                chosen_action = "SELL"
+            if chosen_action == "SELL":
+                setup_name = "MACRO_DXY_CONFIRMED_TRAP"
+                sl_raw = sw_hi2 + 0.25 * atr5
+                setup_reasons.append(
+                    f"Trampa 4H acotada en Oro ({d48_hi:.2f}, vol {vol_rel5:.2f}x) + divergencia DXY (Z15={dz15:+.2f}σ)."
+                )
 
         if not chosen_action:
             return {
@@ -738,6 +758,8 @@ class MacroSniperArchitect:
         from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
 
         user_cap_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        if counter_strong_h1_exc:
+            user_cap_pct = round(min(user_cap_pct, max(0.50, user_cap_pct * 0.55)), 2)
         conf_info = compute_real_confluence_risk_pct(
             action=chosen_action,
             user_max_risk_pct=user_cap_pct,
@@ -746,10 +768,11 @@ class MacroSniperArchitect:
             dxy_context=lead_lag,
             l2_snapshot=tick.get("gold_l2"),
         )
+        base_macro_alloc = conf_info["allocated_risk_pct"] if conf_info["l2_opposing_wall"] else user_cap_pct
         opus_eval = get_cfd_opus_coordinator().evaluate_signal_with_opus_directive(
             symbol=symbol,
             action=chosen_action,
-            base_risk_pct=conf_info["allocated_risk_pct"],
+            base_risk_pct=base_macro_alloc,
             max_cap_pct=user_cap_pct,
             directive=tick.get("opus_directive") if "opus_directive" in tick else None,
         )

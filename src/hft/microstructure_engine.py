@@ -599,6 +599,14 @@ class MicroLiquidityMapper:
         m5_hi_72 = float(h5_s.iloc[max(0, pos5 - 72):pos5].max()) if pos5 >= 36 else m5_hi_48
         m5_lo_72 = float(l5_s.iloc[max(0, pos5 - 72):pos5].min()) if pos5 >= 36 else m5_lo_48
 
+        m5_vol_rel_closed = 1.0
+        vol5_col = "volume" if "volume" in df_m5.columns else ("tick_volume" if "tick_volume" in df_m5.columns else None)
+        if vol5_col is not None and pos5 >= 5:
+            v5_ser = df_m5[vol5_col].astype(float)
+            v5_ma20 = float(v5_ser.iloc[max(0, pos5 - 20):pos5].mean())
+            if v5_ma20 > 0:
+                m5_vol_rel_closed = round(float(v5_ser.iloc[pos5]) / v5_ma20, 2)
+
         # Indicadores M15 y Rango 6h (sin lookahead: usa la última vela M15 cerrada para ER/ADX cerrados)
         kaufman_er_m15 = 0.30
         adx_m15_closed = adx_m5
@@ -1003,6 +1011,7 @@ class MicroLiquidityMapper:
             "m5_lo_48": round(m5_lo_48, digits),
             "m5_hi_72": round(m5_hi_72, digits),
             "m5_lo_72": round(m5_lo_72, digits),
+            "m5_vol_rel_closed": m5_vol_rel_closed,
             "adx_m15_closed": round(adx_m15_closed, 1),
             "kaufman_er_m15": kaufman_er_m15,
             "h1_strong_bull": h1_strong_bull,
@@ -1355,33 +1364,35 @@ class HFTEntryArchitect:
         h4_bear = h4_closed == "BEARISH"
         h1_bull = bool(liq.get("h1_strong_bull"))
         h1_bear = bool(liq.get("h1_strong_bear"))
+        vol_rel5 = _safe_float(liq.get("m5_vol_rel_closed"), 1.0)
 
         chosen_action: Optional[str] = None
         setup_name = "WAIT_M5_INSTITUTIONAL_TRIGGER"
         sl_raw = 0.0
         effective_tp_ratio = 2.12
         runner_potential = False
+        counter_strong_h1 = False
         setup_reasons: List[str] = []
 
-        # A) Ruptura de Ignición Killzone 2H a favor de H4 + H1 + ER M15 >= 0.38
-        if 540 <= b_min <= 1110 and er15 >= 0.38 and adx15 >= 22.0 and rng5 <= 1.50 * atr5:
+        # A) Ruptura de Ignición Killzone 2H (Opus Ronda 3: vol_M5 >= 0.95*SMA20 y rng_M5 <= 1.45*ATR_M5 sin clímax)
+        if 540 <= b_min <= 1110 and er15 >= 0.38 and adx15 >= 22.0 and vol_rel5 >= 0.95 and rng5 <= 1.45 * atr5:
             if h4_bull and h1_bull and ema9_5 > ema21_5 and bull_bar and c_now > d24_hi and (c_now - d24_hi) <= 0.35 * atr5 and rpos48 <= 78.0:
                 chosen_action = "BUY"
                 setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
                 sl_raw = min(l_now, ema21_5) - 0.22 * atr5
                 effective_tp_ratio = 2.85
                 runner_potential = True
-                setup_reasons.append(f"Ruptura limpia de caja 2H ({d24_hi:.2f}) con alineación H4+H1+M5 (ER15 {er15:.2f}, ADX15 {adx15:.1f}).")
+                setup_reasons.append(f"Ruptura limpia de caja 2H ({d24_hi:.2f}, vol {vol_rel5:.2f}x) con alineación H4+H1+M5.")
             elif h4_bear and h1_bear and ema9_5 < ema21_5 and bear_bar and c_now < d24_lo and (d24_lo - c_now) <= 0.35 * atr5 and rpos48 >= 22.0:
                 chosen_action = "SELL"
                 setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
                 sl_raw = max(h_now, ema21_5) + 0.22 * atr5
                 effective_tp_ratio = 2.85
                 runner_potential = True
-                setup_reasons.append(f"Ruptura bajista limpia de caja 2H ({d24_lo:.2f}) con alineación H4+H1+M5 (ER15 {er15:.2f}, ADX15 {adx15:.1f}).")
+                setup_reasons.append(f"Ruptura bajista limpia de caja 2H ({d24_lo:.2f}, vol {vol_rel5:.2f}x) con alineación H4+H1+M5.")
 
-        # B) Barrido de Liquidez de Caja Mayor 6H (Stop-Hunt acotado <= 0.85 ATR_M5 según filtro Opus High f1)
-        if chosen_action is None:
+        # B) Barrido de Liquidez de Caja Mayor 6H (Opus Ronda 2/3: vol >= 0.82*SMA20, rng <= 1.42*ATR_M5 y Guardia H1)
+        if chosen_action is None and vol_rel5 >= 0.82 and rng5 <= 1.42 * atr5:
             pen72_buy = (d72_lo - sw_lo2) / atr5
             pen72_sell = (sw_hi2 - d72_hi) / atr5
             if sw_lo2 <= d72_lo and pen72_buy <= 0.85 and c_now > (d72_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
@@ -1390,14 +1401,16 @@ class HFTEntryArchitect:
                 sl_raw = sw_lo2 - 0.25 * atr5
                 effective_tp_ratio = 2.12
                 runner_potential = False
-                setup_reasons.append(f"Barrido institucional acotado bajo soporte 6H ({d72_lo:.2f}) y recuperación M5 alcista (RSI {rsi5:.1f}).")
+                counter_strong_h1 = h1_bear
+                setup_reasons.append(f"Barrido institucional 6H ({d72_lo:.2f}, vol {vol_rel5:.2f}x) y absorción M5 alcista (RSI {rsi5:.1f}).")
             elif sw_hi2 >= d72_hi and pen72_sell <= 0.85 and c_now < (d72_hi - 0.12 * atr5) and bear_bar and rsi5 >= 55.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
                 chosen_action = "SELL"
                 setup_name = "HFT_6H_LIQUIDITY_SWEEP"
                 sl_raw = sw_hi2 + 0.25 * atr5
                 effective_tp_ratio = 2.12
                 runner_potential = False
-                setup_reasons.append(f"Barrido institucional acotado sobre techo 6H ({d72_hi:.2f}) y rechazo M5 bajista (RSI {rsi5:.1f}).")
+                counter_strong_h1 = h1_bull
+                setup_reasons.append(f"Barrido institucional 6H ({d72_hi:.2f}, vol {vol_rel5:.2f}x) y rechazo M5 bajista (RSI {rsi5:.1f}).")
 
         if not chosen_action:
             return {
@@ -1479,6 +1492,8 @@ class HFTEntryArchitect:
         from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
 
         user_cap_pct = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        if counter_strong_h1:
+            user_cap_pct = round(min(user_cap_pct, max(0.50, user_cap_pct * 0.58)), 2)
         conf_info = compute_real_confluence_risk_pct(
             action=chosen_action,
             user_max_risk_pct=user_cap_pct,

@@ -598,7 +598,11 @@ class SmartV4Architect:
         d72_lo = _safe_float(liq.get("m5_lo_72"), d48_lo)
         d72_hi = _safe_float(liq.get("m5_hi_72"), d48_hi)
         box48_span = max(d48_hi - d48_lo, 1.0)
+        box72_span = max(d72_hi - d72_lo, 1.0)
         rpos48 = ((c_now - d48_lo) / box48_span) * 100.0
+        rpos72 = ((c_now - d72_lo) / box72_span) * 100.0
+        rng5 = max(_safe_float(liq.get("m5_rng_closed"), 0.0), 0.10)
+        vol_rel5 = _safe_float(liq.get("m5_vol_rel_closed"), 1.0)
 
         h4_closed = str(liq.get("h4_closed_bias") or liq.get("h4_bias") or "NEUTRAL").upper()
         h4_slope = _safe_float(liq.get("h4_ema50_slope"), 0.0)
@@ -607,47 +611,67 @@ class SmartV4Architect:
         h1_bull = bool(liq.get("h1_strong_bull"))
         h1_bear = bool(liq.get("h1_strong_bear"))
 
-        # Filtros co-arquitectados con Claude Opus 5.5 (High) (PF 1.52 -> PF 1.76, MaxDD 8.7% -> 6.5%):
-        # f1: Penetración acotada <= 0.78 ATR_M5 (distingue caza de stops real de desplome estructural).
-        # f2: Trampa 4H solo si H4 acompaña / pendiente EMA50_H4 no viene desplomándose en contra, o si barre extremo mayor 6H.
-        # opus_veto: Bloquear si |DXY_Z15| > 1.50 empuja con violencia en contra.
+        # Filtros co-arquitectados en 3 Rondas con Claude Opus 5.5 (High) (PF=3.09-3.30, OOS PF=4.92, MaxDD=2.6%):
+        # f1: Penetración acotada <= 0.78 ATR_M5 (separa caza de stops de desplome estructural).
+        # f2: Trampa 4H solo si H4 acompaña / pendiente EMA50_H4 firme o barrido mayor 6H.
+        # r1: Absorción real con volumen tick_vol >= 0.82*SMA20 y sin vela climática agotada (rng_M5 <= 1.40*ATR_M5).
+        # r2: Guardia H1_fuerte -> trampa 4H contra H1_fuerte bloqueada salvo extremo 6H + DXY confirmado (y a medio riesgo ~1.0%).
         pen_buy = (d48_lo - sw_lo2) / atr5
         pen_sell = (sw_hi2 - d48_hi) / atr5
         h4_trap_buy_ok = h4_bull or (h4_slope >= -1.5) or (sw_lo2 <= d72_lo)
         h4_trap_sell_ok = h4_bear or (h4_slope <= 1.5) or (sw_hi2 >= d72_hi)
+        r1_vol_climax_ok = (vol_rel5 >= 0.82) and (rng5 <= 1.40 * atr5)
+
         dxy_ctx = tick.get("dxy_context") if isinstance(tick.get("dxy_context"), dict) else {}
-        dz15_chk = _safe_float(dxy_ctx.get("dxy_z_15m"), 0.0) if dxy_ctx else 0.0
+        has_dxy_ctx = bool(dxy_ctx and (dxy_ctx.get("has_dxy") or "dxy_z_15m" in dxy_ctx))
+        dz15_chk = _safe_float(dxy_ctx.get("dxy_z_15m"), 0.0) if has_dxy_ctx else 0.0
+        d_bps_chk = _safe_float(dxy_ctx.get("dxy_vs_ema20_bps"), 0.0) if has_dxy_ctx else 0.0
+        dxy_confirms_buy = (not has_dxy_ctx) or (dz15_chk <= 0.15 and d_bps_chk <= 5.0)
+        dxy_confirms_sell = (not has_dxy_ctx) or (dz15_chk >= -0.15 and d_bps_chk >= -5.0)
 
         action: Optional[str] = None
         setup_name = "WAIT_V4_M5_QUANTUM_TRIGGER"
         setup_desc_es = ""
-        setup_score = 92
+        setup_score = 93
         sl_raw = 0.0
         tp_ratio = 2.12
         runner_potential = False
+        counter_strong_h1_exception = False
 
-        if sw_lo2 <= d48_lo and pen_buy <= 0.78 and h4_trap_buy_ok and dz15_chk <= 1.50 and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 46.0 and adx15 < 30.5 and k_vel >= -0.15 and box48_span >= 2.2 * atr5:
-            action = "BUY"
-            setup_name = "V4M_4H_TRAP_KOLMOGOROV"
-            sl_raw = sw_lo2 - 0.25 * atr5
-            tp_ratio = 2.12
-            runner_potential = False
-            setup_desc_es = f"Trampa 4H acotada ({d48_lo:.2f}, pen {pen_buy:.2f} ATR) + H4/Kalman ({k_vel:+.2f} $/min)"
-        elif sw_hi2 >= d48_hi and pen_sell <= 0.78 and h4_trap_sell_ok and dz15_chk >= -1.50 and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.0 and adx15 < 30.5 and k_vel <= 0.15 and box48_span >= 2.2 * atr5:
-            action = "SELL"
-            setup_name = "V4M_4H_TRAP_KOLMOGOROV"
-            sl_raw = sw_hi2 + 0.25 * atr5
-            tp_ratio = 2.12
-            runner_potential = False
-            setup_desc_es = f"Trampa 4H acotada ({d48_hi:.2f}, pen {pen_sell:.2f} ATR) + H4/Kalman ({k_vel:+.2f} $/min)"
-        elif h4_bull and h1_bull and ema9_5 > ema21_5 > ema50_5 and bull_bar and sw_lo2 <= (ema21_5 + 0.15 * atr5) and c_now > ema9_5 and 30.0 <= rpos48 <= 68.0 and adx15 >= 22.5 and er15 >= 0.32 and k_vel > 0.0:
+        if r1_vol_climax_ok and sw_lo2 <= d48_lo and pen_buy <= 0.78 and h4_trap_buy_ok and dz15_chk <= 1.50 and c_now > (d48_lo + 0.12 * atr5) and bull_bar and rsi5 <= 46.0 and adx15 < 30.5 and k_vel >= -0.15 and box48_span >= 2.2 * atr5:
+            if h1_bear:
+                if (sw_lo2 <= d72_lo or rpos72 <= 28.0) and dxy_confirms_buy:
+                    action = "BUY"
+                    counter_strong_h1_exception = True
+            else:
+                action = "BUY"
+            if action == "BUY":
+                setup_name = "V4M_4H_TRAP_KOLMOGOROV"
+                sl_raw = sw_lo2 - 0.25 * atr5
+                tp_ratio = 2.12
+                runner_potential = False
+                setup_desc_es = f"Trampa 4H acotada ({d48_lo:.2f}, vol {vol_rel5:.2f}x) + H4/Kalman ({k_vel:+.2f} $/min)"
+        elif r1_vol_climax_ok and sw_hi2 >= d48_hi and pen_sell <= 0.78 and h4_trap_sell_ok and dz15_chk >= -1.50 and c_now < (d48_hi - 0.12 * atr5) and bear_bar and rsi5 >= 54.0 and adx15 < 30.5 and k_vel <= 0.15 and box48_span >= 2.2 * atr5:
+            if h1_bull:
+                if (sw_hi2 >= d72_hi or rpos72 >= 72.0) and dxy_confirms_sell:
+                    action = "SELL"
+                    counter_strong_h1_exception = True
+            else:
+                action = "SELL"
+            if action == "SELL":
+                setup_name = "V4M_4H_TRAP_KOLMOGOROV"
+                sl_raw = sw_hi2 + 0.25 * atr5
+                tp_ratio = 2.12
+                runner_potential = False
+                setup_desc_es = f"Trampa 4H acotada ({d48_hi:.2f}, vol {vol_rel5:.2f}x) + H4/Kalman ({k_vel:+.2f} $/min)"
+        elif r1_vol_climax_ok and h4_bull and h1_bull and ema9_5 > ema21_5 > ema50_5 and bull_bar and sw_lo2 <= (ema21_5 + 0.15 * atr5) and c_now > ema9_5 and 30.0 <= rpos48 <= 68.0 and adx15 >= 22.5 and er15 >= 0.32 and k_vel > 0.0:
             action = "BUY"
             setup_name = "V4M_HTF_RIBBON_PULLBACK"
             sl_raw = sw_lo2 - 0.25 * atr5
             runner_potential = bool(hurst >= 0.54 and adx15 >= 28.0 and er15 >= 0.38)
             tp_ratio = 2.75 if runner_potential else 2.15
             setup_desc_es = f"Pullback institucional EMA21 M5 con H4+H1 alcistas (ER15 {er15:.2f}, Hurst H={hurst:.2f})"
-        elif h4_bear and h1_bear and ema9_5 < ema21_5 < ema50_5 and bear_bar and sw_hi2 >= (ema21_5 - 0.15 * atr5) and c_now < ema9_5 and 32.0 <= rpos48 <= 70.0 and adx15 >= 22.5 and er15 >= 0.32 and k_vel < 0.0:
+        elif r1_vol_climax_ok and h4_bear and h1_bear and ema9_5 < ema21_5 < ema50_5 and bear_bar and sw_hi2 >= (ema21_5 - 0.15 * atr5) and c_now < ema9_5 and 32.0 <= rpos48 <= 70.0 and adx15 >= 22.5 and er15 >= 0.32 and k_vel < 0.0:
             action = "SELL"
             setup_name = "V4M_HTF_RIBBON_PULLBACK"
             sl_raw = sw_hi2 + 0.25 * atr5
@@ -745,6 +769,8 @@ class SmartV4Architect:
         from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
 
         max_user_risk = min(2.0, max(0.25, float(risk_pct if risk_pct is not None else self.risk_pct)))
+        if counter_strong_h1_exception:
+            max_user_risk = round(min(max_user_risk, max(0.50, max_user_risk * 0.54)), 2)
         hwm_throttled = hwm_drawdown_pct >= self.cfg.hwm_throttle_dd_pct
         kelly_risk, pure_kelly_pct = fractional_kelly_risk_pct(
             win_prob=win_prob,
@@ -765,8 +791,8 @@ class SmartV4Architect:
             l2_snapshot=tick.get("gold_l2"),
             hwm_throttled=False,
         )
-        # Si ya pasó los filtros Opus High f1 + f2 (H4/6H + barrido acotado) y no hay DXY externo conectado, mantener Kelly limpio salvo muro L2 opuesto
-        base_alloc = conf_info["allocated_risk_pct"] if (dxy_ctx or conf_info["l2_opposing_wall"]) else kelly_risk
+        # En tiros No-Contra H1_fuerte que ya superaron Opus r1 + r2 + f1 + f2 (PF=3.09-3.30), mantener Kelly completo salvo muro L2 opuesto
+        base_alloc = conf_info["allocated_risk_pct"] if conf_info["l2_opposing_wall"] else kelly_risk
         opus_eval = get_cfd_opus_coordinator().evaluate_signal_with_opus_directive(
             symbol=symbol,
             action=action,

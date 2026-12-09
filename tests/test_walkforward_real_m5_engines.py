@@ -360,6 +360,80 @@ class WalkForwardRealM5EnginesTests(unittest.TestCase):
         )
         self.assertFalse(dec_crash["approved"])
 
+    def test_opus_round2_round3_dead_volume_climax_and_strong_h1_guard(self):
+        arch_v4 = SmartV4Architect(risk_pct=1.85)
+        arch_hft = HFTEntryArchitect(risk_pct=1.85, strategy_version="v3")
+        arch_mac = MacroSniperArchitect(risk_pct=1.85, profile="balanced")
+        liq = _base_m5_liq()
+        tick = _gold_tick_usc(3762.40)
+        flow = {"ticks_per_sec": 4.0, "velocity_ratio": 1.25, "tick_delta_pct": 4.0, "absorption_state": "ACTIVE_FLOW", "current_spread_pips": 1.2}
+        of = {"direction": 0, "spread_usd": 0.12, "reason": "OK"}
+        ll_ok = {
+            "success": True,
+            "dxy_source": "MT5_DIRECT_DXY",
+            "dxy_z_3m": -0.10,
+            "dxy_z_5m": -0.15,
+            "dxy_z_15m": -0.25,
+            "dxy_vs_ema20_bps": -3.2,
+            "yield_z_3m": 0.1,
+            "vix_level": 17.2,
+            "vix_regime": "NORMAL",
+            "lead_lag_gap_sigma": 0.65,
+            "macro_fair_pressure": 12.0,
+            "divergence_state": "BULLISH_TRAP_SWEEP",
+        }
+
+        # 1) Opus r1: Barrido fantasma sin volumen (m5_vol_rel_closed = 0.55 < 0.82) es vetado en 8040, 8020 y 8030
+        low_vol_liq = dict(liq, m5_vol_rel_closed=0.55)
+        self.assertFalse(
+            arch_v4.evaluate_v4_opportunity("XAUUSD.pc", tick, of, low_vol_liq, self.acct_real, [], df_m1=self.df_m1, risk_pct=1.85)["approved"]
+        )
+        self.assertFalse(
+            arch_hft.design_entry("XAUUSD.pc", tick, flow, low_vol_liq, self.acct_real, risk_pct=1.85, strategy_version="v3")["success"]
+        )
+        self.assertFalse(
+            arch_mac.design_macro_entry("XAUUSD.pc", tick, flow, low_vol_liq, ll_ok, self.acct_real, risk_pct=1.85)["success"]
+        )
+
+        # 2) Opus r1: Vela M5 climática (> 1.40 - 1.45 * ATR_M5) es vetada para no entrar tarde tras agotarse el rango
+        climax_liq = dict(liq, m5_rng_closed=8.50, m5_vol_rel_closed=1.20)  # 8.50 > 1.42 * 5.40 (7.67)
+        self.assertFalse(
+            arch_v4.evaluate_v4_opportunity("XAUUSD.pc", tick, of, climax_liq, self.acct_real, [], df_m1=self.df_m1, risk_pct=1.85)["approved"]
+        )
+        self.assertFalse(
+            arch_hft.design_entry("XAUUSD.pc", tick, flow, climax_liq, self.acct_real, risk_pct=1.85, strategy_version="v3")["success"]
+        )
+        self.assertFalse(
+            arch_mac.design_macro_entry("XAUUSD.pc", tick, flow, climax_liq, ll_ok, self.acct_real, risk_pct=1.85)["success"]
+        )
+
+        # 3) Opus r2: Trampa 4H peleando contra H1_fuerte bajista SIN extremo de 6H es bloqueada
+        mid_vs_h1_liq = dict(
+            liq,
+            h1_strong_bull=False,
+            h1_strong_bear=True,
+            m5_lo_72=3740.00,  # sw_lo2=3758.80 > 3740.00 y rpos72 = (3762.40 - 3740) / (3785 - 3740) = 49.8% (> 28%)
+        )
+        self.assertFalse(
+            arch_v4.evaluate_v4_opportunity("XAUUSD.pc", tick, of, mid_vs_h1_liq, self.acct_real, [], df_m1=self.df_m1, risk_pct=1.85)["approved"]
+        )
+        self.assertFalse(
+            arch_mac.design_macro_entry("XAUUSD.pc", tick, flow, mid_vs_h1_liq, ll_ok, self.acct_real, risk_pct=1.85)["success"]
+        )
+
+        # 4) Opus r2 Excepción Institucional: Con extremo real de 6H + confirmación DXY sí aprueba pero recorta riesgo a ~1.0% (0.54x)
+        ext6h_vs_h1_liq = dict(
+            liq,
+            h1_strong_bull=False,
+            h1_strong_bear=True,
+            m5_lo_72=3760.00,  # sw_lo2=3758.80 <= 3760.00 (extremo real de 6H)
+            m5_vol_rel_closed=1.18,
+        )
+        tick_dxy = dict(tick, dxy_context={"has_dxy": True, "dxy_z_15m": -0.35, "dxy_vs_ema20_bps": -4.0})
+        dec_exc = arch_v4.evaluate_v4_opportunity("XAUUSD.pc", tick_dxy, of, ext6h_vs_h1_liq, self.acct_real, [], df_m1=self.df_m1, risk_pct=1.85)
+        self.assertTrue(dec_exc["approved"], msg=dec_exc)
+        self.assertLessEqual(dec_exc["effective_risk_pct"], 1.05)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -455,16 +455,24 @@ class ScoutAgent:
             sw15_hi = max(h15_cl, float(high_m15.iloc[pos15 - 1]))
             bull_disp15 = c15_cl > o15_cl and (c15_cl - o15_cl) >= 0.45 * rng15_cl and (h15_cl - c15_cl) <= 0.28 * rng15_cl
             bear_disp15 = c15_cl < o15_cl and (o15_cl - c15_cl) >= 0.45 * rng15_cl and (c15_cl - l15_cl) <= 0.28 * rng15_cl
+            vol15_col = "volume" if "volume" in df_m15.columns else ("tick_volume" if "tick_volume" in df_m15.columns else None)
+            vol15_rel = 1.0
+            if vol15_col is not None and pos15 >= 5:
+                v15_ser = df_m15[vol15_col].astype(float)
+                v15_ma20 = float(v15_ser.iloc[max(0, pos15 - 20):pos15].mean())
+                if v15_ma20 > 0:
+                    vol15_rel = float(v15_ser.iloc[pos15]) / v15_ma20
+            r1_m15_ok = (vol15_rel >= 0.80) and (rng15_cl <= 1.42 * atr15_cl)
             box24_ok = (hi24_cl - lo24_cl) >= (2.2 * atr15_cl)
             near_m15_close = abs(current_price - c15_cl) <= (0.45 * atr15_cl)
 
-            if (not is_oil) and macro_trend == "BULLISH" and box24_ok and near_m15_close and sw15_lo <= lo24_cl and ((lo24_cl - sw15_lo) <= 0.85 * atr15_cl) and c15_cl > (lo24_cl + 0.10 * atr15_cl) and bull_disp15 and rsi15_cl <= 46.0:
+            if r1_m15_ok and (not is_oil) and macro_trend == "BULLISH" and box24_ok and near_m15_close and sw15_lo <= lo24_cl and ((lo24_cl - sw15_lo) <= 0.85 * atr15_cl) and c15_cl > (lo24_cl + 0.10 * atr15_cl) and bull_disp15 and rsi15_cl <= 46.0:
                 cand_sl_d = max(1.05 * atr15_cl, min(2.2 * atr15_cl, abs(tick["ask"] - (sw15_lo - 0.25 * atr15_cl))))
                 if ((hi24_cl - tick["ask"]) / max(cand_sl_d, point)) >= 1.90:
                     wf_m15_bull = True
                     wf_m15_sl_raw = sw15_lo - 0.25 * atr15_cl
                     wf_m15_opp_lvl = hi24_cl
-            elif (is_oil or macro_trend == "BEARISH") and box24_ok and near_m15_close and sw15_hi >= hi24_cl and ((sw15_hi - hi24_cl) <= 0.85 * atr15_cl) and c15_cl < (hi24_cl - 0.10 * atr15_cl) and bear_disp15 and rsi15_cl >= 54.0:
+            elif r1_m15_ok and macro_trend == "BEARISH" and box24_ok and near_m15_close and sw15_hi >= hi24_cl and ((sw15_hi - hi24_cl) <= 0.85 * atr15_cl) and c15_cl < (hi24_cl - 0.10 * atr15_cl) and bear_disp15 and rsi15_cl >= 54.0 and range_pos_pct >= 45.0:
                 cand_sl_d = max(1.05 * atr15_cl, min(2.2 * atr15_cl, abs((sw15_hi + 0.25 * atr15_cl) - tick["bid"])))
                 if ((tick["bid"] - lo24_cl) / max(cand_sl_d, point)) >= 1.90:
                     wf_m15_bear = True
