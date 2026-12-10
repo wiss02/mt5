@@ -485,13 +485,13 @@ class MicroLiquidityMapper:
         df_m1 = frames.get("m1") if frames.get("m1") is not None else connector.get_ohlcv(symbol, timeframe="M1", count=120)
         df_m5 = frames.get("m5") if frames.get("m5") is not None else connector.get_ohlcv(symbol, timeframe="M5", count=120)
         df_m15 = frames.get("m15") if frames.get("m15") is not None else self._get_cached_ohlcv(
-            connector, symbol, "M15", 60, self.m15_ttl_sec, account_login=account_login
+            connector, symbol, "M15", 100, self.m15_ttl_sec, account_login=account_login
         )
         df_h1 = frames.get("h1") if frames.get("h1") is not None else self._get_cached_ohlcv(
-            connector, symbol, "H1", 60, self.h1_ttl_sec, account_login=account_login
+            connector, symbol, "H1", 160, self.h1_ttl_sec, account_login=account_login
         )
         df_h4 = frames.get("h4") if frames.get("h4") is not None else self._get_cached_ohlcv(
-            connector, symbol, "H4", 60, self.h4_ttl_sec, account_login=account_login
+            connector, symbol, "H4", 160, self.h4_ttl_sec, account_login=account_login
         )
 
         if df_m1 is None or len(df_m1) < 35 or df_m5 is None or len(df_m5) < 25:

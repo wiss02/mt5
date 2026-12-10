@@ -379,14 +379,17 @@ def evaluate_opus_circuit_breaker(
         if last_bal > 0 and abs(bal - last_bal) / last_bal > 0.15 and candidate_signal is not None and state_file is None:
             saved_hwm = max(bal, eq)
         hwm = max(saved_hwm, bal, eq)
+        dirty = (abs(hwm - saved_hwm) >= 0.01) or (abs(bal - last_bal) >= 0.01)
         rec["hwm"] = round(hwm, 2)
         rec["last_bal"] = round(bal, 2)
         eff_eq = min(bal, eq) if eq > 0 else bal
         dd_hwm_pct = round(((hwm - eff_eq) / hwm) * 100.0, 2) if hwm > 0 else 0.0
 
-        _update_virtual_shadow_positions_unlocked(rec, bid, ask)
+        if rec.get("shadow_open"):
+            _update_virtual_shadow_positions_unlocked(rec, bid, ask)
+            dirty = True
 
-        # 1) Revisión de Modo Sombra Virtual (PF_20 < 1.0)
+        # 1) Revisión de Modo Sombra Virtual (PF_20 < 0.78)
         shadow_active = bool(rec.get("shadow_active", False))
         pf_20_real: Optional[float] = None
         if recent_real_pnls and len(recent_real_pnls) >= SHADOW_TRIGGER_MIN_TRADES:
@@ -397,6 +400,7 @@ def evaluate_opus_circuit_breaker(
                 rec["shadow_active"] = True
                 rec["shadow_open"] = []
                 rec["shadow_closed"] = []
+                dirty = True
 
         if shadow_active:
             sh_closed = [float(x.get("r", 0.0)) for x in (rec.get("shadow_closed") or [])]
@@ -406,10 +410,11 @@ def evaluate_opus_circuit_breaker(
                 rec["shadow_active"] = False
                 rec["shadow_open"] = []
                 rec["shadow_closed"] = []
+                dirty = True
             else:
                 # Registrar operación virtual M5 si hay señal candidata nueva
                 if isinstance(candidate_signal, dict):
-                    m5_ts = int(candidate_signal.get("m5_closed_ts") or 0)
+                    m5_ts = int(candidate_signal.get("m5_closed_ts") or candidate_signal.get("m1_closed_ts") or 0)
                     seen_ts = {int(p.get("m5_ts") or 0) for p in (rec.get("shadow_open") or [])} | {
                         int(p.get("m5_ts") or 0) for p in (rec.get("shadow_closed") or [])
                     }
@@ -430,7 +435,9 @@ def evaluate_opus_circuit_breaker(
                                 "opened_epoch": round(time.time(), 1),
                             }
                         )
-                _save_guard_file_unlocked(guard_path, full_state)
+                        dirty = True
+                if dirty:
+                    _save_guard_file_unlocked(guard_path, full_state)
                 return {
                     "blocked": True,
                     "shadow_only": True,
@@ -441,13 +448,14 @@ def evaluate_opus_circuit_breaker(
                     "shadow_pf": pf_shadow,
                     "pf_20_real": pf_20_real,
                     "reason_es": (
-                        f"👻 Modo Sombra Virtual (Opus High): PF_20 real < 1.00 -> operación registrada en papel "
+                        f"👻 Modo Sombra Virtual (Opus High): PF_20 real < {SHADOW_TRIGGER_MAX_PF:.2f} -> operación registrada en papel "
                         f"({len(sh_closed)}/{SHADOW_RECOVERY_MIN_TRADES} virtuales, PF sombra={pf_shadow:.2f}; "
                         f"requiere {SHADOW_RECOVERY_MIN_TRADES} trades con PF >= {SHADOW_RECOVERY_MIN_PF:.2f})."
                     ),
                 }
 
-        _save_guard_file_unlocked(guard_path, full_state)
+        if dirty or not guard_path.exists():
+            _save_guard_file_unlocked(guard_path, full_state)
 
         # 2) Apagado Duro HWM (>= 5.2%)
         if dd_hwm_pct >= dd_hard_pct:

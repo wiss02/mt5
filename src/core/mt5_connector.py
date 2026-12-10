@@ -741,6 +741,14 @@ class MT5Connector:
                 tick = mt5.symbol_info_tick(symbol)
                 live_ref_px = (float(tick.ask) if is_buy else float(tick.bid)) if tick else 0.0
                 is_v4_l2 = str(comment or "").upper().startswith("V4P-L2")
+                live_mt5_session = _is_genuine_live_mt5_session(account)
+                is_real_live_acct = bool(
+                    live_mt5_session
+                    and (
+                        detect_account_mode(account) == "REAL"
+                        or str(getattr(account, "currency", "") or "").upper() == "USC"
+                    )
+                )
                 dup_veto = gold_or_duplicate_symbol_veto(
                     symbol,
                     action,
@@ -748,11 +756,11 @@ class MT5Connector:
                     current_price=live_ref_px,
                     caller_magic=magic,
                     allow_same_magic_layer2=is_v4_l2,
+                    require_risk_free=is_real_live_acct,
                 )
                 if dup_veto:
                     return {"success": False, "error": dup_veto}
                 clean_sym_ip = RiskGuardian._clean_base_symbol(symbol)
-                live_mt5_session = _is_genuine_live_mt5_session(account)
                 if live_mt5_session:
                     ip_veto = check_interprocess_same_tick_collision(
                         login=int(account.login),
