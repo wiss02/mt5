@@ -146,15 +146,17 @@ class HFTCommittee:
         ep_gate = float(entry_plan.get("entry_price") or 0.0)
         tight_ema_pullback = abs(ep_gate - ema21_m1_gate) <= (0.85 * atr_m1_gate) if (ep_gate > 0 and ema21_m1_gate > 0) else False
         if is_real_acct_gate:
+            is_ny_m1_ou = bool(wf_m5_ok and setup_nm == "HFT_M1_OU_KALMAN_SNAPBACK")
             gold_trend_cont = bool(
                 ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
                 and (
                     (eff_adx >= 28.0 and tight_ema_pullback and ((action == "BUY" and m5_trend_pre == "BULLISH") or (action == "SELL" and m5_trend_pre == "BEARISH")))
                     or (wf_m5_ok and setup_nm == "HFT_KILLZONE_BREAKOUT_RUNNER")
+                    or is_ny_m1_ou
                 )
             )
-            min_s_gate = 45.0 if is_oil else ((18.0 if wf_m5_ok else 22.0) if gold_trend_cont else (0.0 if (wf_m5_ok and setup_nm == "HFT_6H_LIQUIDITY_SWEEP") else 35.0))
-            max_b_gate = (82.0 if not wf_m5_ok else 85.0) if gold_trend_cont else (100.0 if (wf_m5_ok and setup_nm == "HFT_6H_LIQUIDITY_SWEEP") else 75.0)
+            min_s_gate = 45.0 if is_oil else ((15.0 if is_ny_m1_ou else (18.0 if wf_m5_ok else 22.0)) if gold_trend_cont else (0.0 if (wf_m5_ok and setup_nm == "HFT_6H_LIQUIDITY_SWEEP") else 35.0))
+            max_b_gate = (85.0 if is_ny_m1_ou else (82.0 if not wf_m5_ok else 85.0)) if gold_trend_cont else (100.0 if (wf_m5_ok and setup_nm == "HFT_6H_LIQUIDITY_SWEEP") else 75.0)
         else:
             gold_trend_cont = bool(
                 ("XAU" in symbol.upper() or "GOLD" in symbol.upper())

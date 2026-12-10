@@ -615,11 +615,17 @@ class WalkForwardRealM5EnginesTests(unittest.TestCase):
         self.assertTrue(plan_m1["success"], msg=plan_m1)
         self.assertEqual(plan_m1["setup_name"], "HFT_M1_OU_KALMAN_SNAPBACK")
         self.assertEqual(plan_m1["action"], "BUY")
-        self.assertLessEqual(plan_m1["effective_risk_pct"], 1.15)
+        self.assertLessEqual(plan_m1["effective_risk_pct"], 1.50)
         self.assertEqual(plan_m1["m1_closed_ts"], 1796825280)
 
         comm_m1 = hft_comm.evaluate("XAUUSD.pc", tick_m1, flow, liq_m1, plan_m1, self.acct_real, [], session_info={"session": "NY"})
         self.assertTrue(comm_m1["approved"], msg=comm_m1)
+
+        # Fuera de Sesión Nueva York (ej. 04:00 broker = 240 min), el Turbo M1 se mantiene apagado y deja solo modo selectivo M5
+        outside_ny_liq = dict(liq_m1, m1_broker_min=500)
+        outside_ny_res = hft_arch.design_entry("XAUUSD.pc", tick_m1, flow, outside_ny_liq, self.acct_real, risk_pct=1.85, strategy_version="v3")
+        self.assertFalse(outside_ny_res["success"])
+        self.assertEqual(outside_ny_res["setup_name"], "WAIT_NY_MORNING_TURBO_SESSION")
 
         # Deduplicación 1 tiro por vela M1
         dup_m1 = hft_arch.design_entry(
@@ -635,15 +641,15 @@ class WalkForwardRealM5EnginesTests(unittest.TestCase):
         self.assertFalse(wide_res["success"])
         self.assertEqual(wide_res["setup_name"], "M1_SPREAD_SHIELD")
 
-        # Escudo VR(6) > 0.95 (proceso persistente, NO Ornstein-Uhlenbeck) bloquea reversión M1
+        # Escudo VR(6) > 0.96 (proceso persistente, NO Ornstein-Uhlenbeck) bloquea reversión M1
         trend_crash_liq = dict(liq_m1, m1_vr6=1.18)
         vr_res = hft_arch.design_entry("XAUUSD.pc", tick_m1, flow, trend_crash_liq, self.acct_real, risk_pct=1.85, strategy_version="v3")
         self.assertFalse(vr_res["success"])
 
-        # Escudo Anti-Cuchillo 12m post-SL en la misma dirección
+        # Seguro técnico anti-doble-clic post-SL (< 120s) en la misma dirección
         knife_res = hft_arch.design_entry(
             "XAUUSD.pc", tick_m1, flow, liq_m1, self.acct_real, risk_pct=1.85, strategy_version="v3",
-            last_exit_context={"action": "BUY", "outcome": "LOSS", "exit_price": 3759.00, "age_sec": 300.0},
+            last_exit_context={"action": "BUY", "outcome": "LOSS", "exit_price": 3759.00, "age_sec": 60.0},
         )
         self.assertFalse(knife_res["success"])
         self.assertEqual(knife_res["setup_name"], "M1_POST_SL_COOLDOWN")

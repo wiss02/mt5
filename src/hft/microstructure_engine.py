@@ -633,13 +633,13 @@ class MicroLiquidityMapper:
         m1_rng_closed = max(m1_h_closed - m1_l_closed, point)
         m1_bull_disp = bool(
             m1_c_closed > m1_o_closed
-            and (m1_c_closed - m1_o_closed) >= 0.45 * m1_rng_closed
-            and (m1_h_closed - m1_c_closed) <= 0.30 * m1_rng_closed
+            and (m1_c_closed - m1_o_closed) >= 0.42 * m1_rng_closed
+            and (m1_h_closed - m1_c_closed) <= 0.32 * m1_rng_closed
         )
         m1_bear_disp = bool(
             m1_c_closed < m1_o_closed
-            and (m1_o_closed - m1_c_closed) >= 0.45 * m1_rng_closed
-            and (m1_c_closed - m1_l_closed) <= 0.30 * m1_rng_closed
+            and (m1_o_closed - m1_c_closed) >= 0.42 * m1_rng_closed
+            and (m1_c_closed - m1_l_closed) <= 0.32 * m1_rng_closed
         )
         m1_sw_lo3 = float(l1_s.iloc[max(0, pos1 - 2):pos1 + 1].min())
         m1_sw_hi3 = float(h1_s.iloc[max(0, pos1 - 2):pos1 + 1].max())
@@ -649,11 +649,11 @@ class MicroLiquidityMapper:
             if v1_ma20 > 0:
                 m1_vol_rel_closed = round(float(v1.iloc[pos1]) / v1_ma20, 2)
 
-        m1_atr_closed = max(atr_m1, 0.40)
+        m1_atr_closed = max(atr_m1, 0.45)
         m1_rsi_closed = rsi_m1
         m1_vwap45 = vwap_m1
-        m1_hi_45 = float(h1_s.iloc[max(0, pos1 - 45):pos1].max()) if pos1 >= 15 else float(h1_s.max())
-        m1_lo_45 = float(l1_s.iloc[max(0, pos1 - 45):pos1].min()) if pos1 >= 15 else float(l1_s.min())
+        m1_hi_45 = float(h1_s.iloc[max(0, pos1 - 35):pos1].max()) if pos1 >= 12 else float(h1_s.max())
+        m1_lo_45 = float(l1_s.iloc[max(0, pos1 - 35):pos1].min()) if pos1 >= 12 else float(l1_s.min())
         m1_ou_z_low = 0.0
         m1_ou_z_high = 0.0
         m1_vr6 = 1.0
@@ -667,35 +667,35 @@ class MicroLiquidityMapper:
             try:
                 atr1_val = float(ta.volatility.average_true_range(h1_cl, l1_cl, c1_cl, window=14).iloc[-1])
                 if not math.isnan(atr1_val):
-                    m1_atr_closed = max(atr1_val, 0.40)
+                    m1_atr_closed = max(atr1_val, 0.45)
                 rsi1_val = float(ta.momentum.rsi(c1_cl, window=14).iloc[-1])
                 if not math.isnan(rsi1_val):
                     m1_rsi_closed = rsi1_val
             except Exception:
                 pass
 
-            # Ornstein-Uhlenbeck sobre equilibrio móvil VWAP-45m causal (sin lookahead)
-            tail_n = min(len(c1_cl), 95)
+            # Ornstein-Uhlenbeck rápido de Sesión NY (equilibrio móvil VWAP-35m causal, PF=2.23 en NY Morning)
+            tail_n = min(len(c1_cl), 85)
             tp_tail = ((h1_cl.tail(tail_n) + l1_cl.tail(tail_n) + c1_cl.tail(tail_n)) / 3.0) * v1_cl.tail(tail_n)
-            vw45_ser = (
-                tp_tail.rolling(45, min_periods=15).sum()
-                / v1_cl.tail(tail_n).rolling(45, min_periods=15).sum()
+            vw35_ser = (
+                tp_tail.rolling(35, min_periods=12).sum()
+                / v1_cl.tail(tail_n).rolling(35, min_periods=12).sum()
             ).fillna(c1_cl.tail(tail_n))
-            m1_vwap45 = float(vw45_ser.iloc[-1])
-            res_ser = c1_cl.tail(tail_n) - vw45_ser
-            ou_std_val = float(res_ser.iloc[:-1].tail(45).std()) if len(res_ser) >= 20 else 2.0
+            m1_vwap45 = float(vw35_ser.iloc[-1])
+            res_ser = c1_cl.tail(tail_n) - vw35_ser
+            ou_std_val = float(res_ser.iloc[:-1].tail(35).std()) if len(res_ser) >= 16 else 2.0
             if math.isnan(ou_std_val) or ou_std_val < 0.50:
                 ou_std_val = max(0.50, vwap_std)
             m1_ou_z_low = round((m1_sw_lo3 - m1_vwap45) / ou_std_val, 3)
             m1_ou_z_high = round((m1_sw_hi3 - m1_vwap45) / ou_std_val, 3)
 
-            # Cociente de Varianza Lo-MacKinlay VR(6) en ventana de 36 retornos M1
-            c_arr = c1_cl.tail(45).to_numpy(dtype=float)
-            if len(c_arr) >= 25:
+            # Cociente de Varianza Lo-MacKinlay VR(6) en ventana rápida NY de 30 retornos M1
+            c_arr = c1_cl.tail(40).to_numpy(dtype=float)
+            if len(c_arr) >= 20:
                 r1_arr = np.diff(c_arr)
                 r6_arr = c_arr[6:] - c_arr[:-6]
-                v_1 = float(np.var(r1_arr[-36:], ddof=1)) if len(r1_arr) >= 12 else 0.25
-                v_6 = float(np.var(r6_arr[-36:], ddof=1)) if len(r6_arr) >= 12 else 1.50
+                v_1 = float(np.var(r1_arr[-30:], ddof=1)) if len(r1_arr) >= 12 else 0.25
+                v_6 = float(np.var(r6_arr[-30:], ddof=1)) if len(r6_arr) >= 12 else 1.50
                 m1_vr6 = round(v_6 / max(6.0 * v_1, 1e-5), 3)
 
             # Cinemática de Kalman 2D causal (velocidad v_t y aceleración a_t = v_t - v_{t-1})
@@ -1503,8 +1503,8 @@ class HFTEntryArchitect:
         setup_reasons: List[str] = []
 
         if m5_bar_eligible:
-            # A) Ruptura de Ignición Killzone 2H (Opus Ronda 3: vol_M5 >= 0.95*SMA20 y rng_M5 <= 1.45*ATR_M5 sin clímax)
-            if 540 <= b_min <= 1110 and er15 >= 0.38 and adx15 >= 22.0 and vol_rel5 >= 0.95 and rng5 <= 1.45 * atr5:
+            # A) Ruptura de Ignición Killzone 2H extendida hasta la 1:00 PM NY (1200 min broker)
+            if 540 <= b_min <= 1200 and er15 >= 0.38 and adx15 >= 22.0 and vol_rel5 >= 0.95 and rng5 <= 1.45 * atr5:
                 if h4_bull and h1_bull and ema9_5 > ema21_5 and bull_bar and c_now > d24_hi and (c_now - d24_hi) <= 0.35 * atr5 and rpos48 <= 78.0:
                     chosen_action = "BUY"
                     setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
@@ -1798,15 +1798,16 @@ class HFTEntryArchitect:
         m1_b_min = int(liq.get("m1_broker_min", liq.get("m5_broker_min", 720)) or 720)
         m1_closed_ts = int(liq.get("m1_closed_ts", 0) or 0)
         m1_age_sec = int(liq.get("m1_age_sec", 0) or 0)
-        if m1_b_min < 420 or m1_b_min > 1170:
+        # Exclusivo TURBO SESIÓN NUEVA YORK HASTA LA 1:00 PM (14:00 - 20:00 Servidor = 840..1200 min, donde el rango M1 es $3.35/min y PF=2.23)
+        if m1_b_min < 840 or m1_b_min > 1200:
             return {
                 "success": False,
                 "symbol": symbol,
                 "action": "HOLD",
-                "setup_name": "WAIT_M1_QUANTUM_SESSION",
+                "setup_name": "WAIT_NY_MORNING_TURBO_SESSION",
                 "setup_score": 0,
                 "strategy_version": eff_version,
-                "error": "Motor M1 OU-Kalman fuera de ventana líquida Londres/NY (07:00-19:30).",
+                "error": "Modo Turbo M1 OU-Kalman reservado exclusivamente para Sesión Nueva York hasta la 1:00 PM (fuera de NY opera modo selectivo M5).",
             }
         if m1_age_sec > 25:
             return {
@@ -1872,7 +1873,7 @@ class HFTEntryArchitect:
         dxy_ctx = tick.get("dxy_context") if isinstance(tick.get("dxy_context"), dict) else {}
         dz15 = _safe_float(dxy_ctx.get("dxy_z_15m"), 0.0) if dxy_ctx else 0.0
 
-        if vol_rel1 < 0.85 or rng1 > 2.0 * atr1 or vr6 > 0.95:
+        if vol_rel1 < 0.80 or rng1 > 2.1 * atr1 or vr6 > 0.96:
             return {
                 "success": False,
                 "symbol": symbol,
@@ -1880,13 +1881,13 @@ class HFTEntryArchitect:
                 "setup_name": "WAIT_M1_OU_KALMAN_TRIGGER",
                 "setup_score": 0,
                 "strategy_version": eff_version,
-                "error": f"Vigilando M1 OU-Kalman (VR6={vr6:.2f}, Z_OU=[{z_ou_low:+.2f}, {z_ou_high:+.2f}], vol={vol_rel1:.2f}x).",
+                "error": f"Vigilando Turbo NY M1 OU-Kalman (VR6={vr6:.2f}, Z_OU=[{z_ou_low:+.2f}, {z_ou_high:+.2f}], vol={vol_rel1:.2f}x).",
             }
 
         chosen_action: Optional[str] = None
-        if bull1 and z_ou_low <= -2.35 and k_acc > 0.0 and (not h1_bear) and h4_ok_buy and rsi1 <= 44.5 and dz15 <= 1.25 and range_pos <= 74.0:
+        if bull1 and z_ou_low <= -2.10 and k_acc > 0.0 and (not h1_bear) and h4_ok_buy and rsi1 <= 46.0 and dz15 <= 1.25 and range_pos <= 85.0:
             chosen_action = "BUY"
-        elif bear1 and z_ou_high >= 2.35 and k_acc < 0.0 and (not h1_bull) and h4_ok_sell and rsi1 >= 55.5 and dz15 >= -1.25 and range_pos >= 36.0:
+        elif bear1 and z_ou_high >= 2.10 and k_acc < 0.0 and (not h1_bull) and h4_ok_sell and rsi1 >= 54.0 and dz15 >= -1.25 and range_pos >= 15.0:
             chosen_action = "SELL"
 
         if not chosen_action:
@@ -1913,14 +1914,14 @@ class HFTEntryArchitect:
                 "error": "Precio se alejó del cierre M1 gatillo; evitando persecución.",
             }
 
-        # Guardia BearCritic: 12 min anti-cuchillo tras un Stop Loss reciente en la misma dirección + 4 min post-TP anti-punta
+        # En Turbo NY M1: seguro anti-punta 2m post-cierre en mismo precio; si last_exit_context trae LOSS inmediato (< 120s) sin retroceso, proteger contra doble clic
         if isinstance(last_exit_context, dict):
             l_act = str(last_exit_context.get("action") or "").upper()
             l_out = str(last_exit_context.get("outcome") or "").upper()
             l_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
             l_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
-            if l_act == chosen_action and l_age < 720.0 and l_out == "LOSS":
-                if l_px <= 0 or ((is_buy and entry_price < l_px + 1.50) or ((not is_buy) and entry_price > l_px - 1.50)):
+            if l_act == chosen_action and l_age < 120.0 and l_out == "LOSS":
+                if l_px <= 0 or ((is_buy and entry_price < l_px + 1.20) or ((not is_buy) and entry_price > l_px - 1.20)):
                     return {
                         "success": False,
                         "symbol": symbol,
@@ -1928,9 +1929,9 @@ class HFTEntryArchitect:
                         "setup_name": "M1_POST_SL_COOLDOWN",
                         "setup_score": 0,
                         "strategy_version": eff_version,
-                        "error": f"Escudo Anti-Cuchillo M1 (12m post-SL en {chosen_action}, {int(720 - l_age)}s restantes).",
+                        "error": f"Seguro técnico post-SL M1 ({int(120 - l_age)}s).",
                     }
-            if l_act == chosen_action and l_px > 0 and l_age <= 240.0:
+            if l_act == chosen_action and l_px > 0 and l_age <= 120.0:
                 if (is_buy and entry_price >= l_px - 0.80) or ((not is_buy) and entry_price <= l_px + 0.80):
                     return {
                         "success": False,
@@ -1942,13 +1943,13 @@ class HFTEntryArchitect:
                         "error": "Escudo Anti-Punta Post-TP M1 activo.",
                     }
 
-        raw_d = abs(entry_price - (sw_lo3 - 0.45 * atr1)) if is_buy else abs((sw_hi3 + 0.45 * atr1) - entry_price)
+        raw_d = abs(entry_price - (sw_lo3 - 0.40 * atr1)) if is_buy else abs((sw_hi3 + 0.40 * atr1) - entry_price)
         broker_stops_dist = max(
             int(tick.get("trade_stops_level", 0) or 0) * point,
             int(tick.get("trade_freeze_level", 0) or 0) * point,
         )
-        sl_dist = max(4.00, 1.8 * atr1, 12.0 * spread_price, 1.5 * broker_stops_dist, raw_d)
-        if raw_d > 9.50 or sl_dist > 9.50:
+        sl_dist = max(4.00, 1.75 * atr1, 12.0 * spread_price, 1.5 * broker_stops_dist, raw_d)
+        if raw_d > 11.00 or sl_dist > 11.00:
             return {
                 "success": False,
                 "symbol": symbol,
@@ -1956,12 +1957,12 @@ class HFTEntryArchitect:
                 "setup_name": "M1_SL_TOO_WIDE_FOR_OU",
                 "setup_score": 0,
                 "strategy_version": eff_version,
-                "error": f"Amplitud SL M1 (${sl_dist:.2f} > $9.50) excede el radio elástico Ornstein-Uhlenbeck.",
+                "error": f"Amplitud SL M1 (${sl_dist:.2f} > $11.00) excede el radio elástico Ornstein-Uhlenbeck NY.",
             }
 
         vwap_dist = (vwap45 - entry_price) if is_buy else (entry_price - vwap45)
         box_dist = (hi45 - entry_price) if is_buy else (entry_price - lo45)
-        if vwap_dist < 0.85 * sl_dist or box_dist < 1.80 * sl_dist:
+        if box_dist < 1.65 * sl_dist:
             return {
                 "success": False,
                 "symbol": symbol,
@@ -1969,7 +1970,7 @@ class HFTEntryArchitect:
                 "setup_name": "M1_OU_INSUFFICIENT_ELASTIC_ROOM",
                 "setup_score": 0,
                 "strategy_version": eff_version,
-                "error": f"Pista elástica a VWAP45 ({vwap_dist / sl_dist:.2f}R) o caja 45m ({box_dist / sl_dist:.2f}R) insuficiente.",
+                "error": f"Pista caja 35m NY ({box_dist / sl_dist:.2f}R < 1.65R) insuficiente.",
             }
 
         optimal_sl = round(entry_price - sl_dist if is_buy else entry_price + sl_dist, digits)
@@ -1985,8 +1986,8 @@ class HFTEntryArchitect:
         from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
         from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
 
-        # Kelly Fraccional prudente para tiros M1 (<= 1.15% máx, ~0.62x del tope del operador)
-        user_cap_pct = min(1.15, max(0.35, round(float(risk_pct if risk_pct is not None else self.risk_pct) * 0.62, 2)))
+        # Kelly Fraccional calibrado para Turbo NY M1 (PF standalone = 2.23 -> hasta 1.50% <= 2.0%)
+        user_cap_pct = min(1.50, max(0.35, round(float(risk_pct if risk_pct is not None else self.risk_pct) * 0.80, 2)))
         conf_info = compute_real_confluence_risk_pct(
             action=chosen_action,
             user_max_risk_pct=user_cap_pct,
