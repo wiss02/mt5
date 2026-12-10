@@ -578,6 +578,76 @@ class WalkForwardRealM5EnginesTests(unittest.TestCase):
             self.assertFalse(res_loop["blocked"], msg=res_loop)
             self.assertEqual(res_loop["risk_multiplier"], 1.0)
 
+    def test_hft_8020_m1_quantum_ou_kalman_vr_fires_between_m5_closes_and_guards_spread_and_post_sl(self):
+        hft_arch = HFTEntryArchitect(risk_pct=1.85, strategy_version="v3")
+        hft_comm = HFTCommittee(risk_pct=1.85, min_approve_score=80)
+        flow = {"ticks_per_sec": 4.5, "velocity_ratio": 1.30, "tick_delta_pct": 5.0, "absorption_state": "ACTIVE_FLOW", "current_spread_pips": 1.2}
+
+        # Estamos en minuto 3 entre dos velas M5 (m5_age_sec = 180s > 95s), pero acaba de cerrar una vela M1 con dislocación OU + VR6<=0.95 + aceleración Kalman
+        liq_m1 = _base_m5_liq(c_closed=3762.40, m5_age_sec=180)
+        liq_m1.update({
+            "m1_quantum_ready": True,
+            "m1_closed_ts": 1796825280,
+            "m1_age_sec": 3,
+            "m1_broker_min": 843,
+            "m1_c_closed": 3758.20,
+            "m1_rng_closed": 2.10,
+            "m1_atr_closed": 1.60,
+            "m1_rsi_closed": 36.5,
+            "m1_vol_rel_closed": 1.32,
+            "m1_bull_disp": True,
+            "m1_bear_disp": False,
+            "m1_sw_lo3": 3755.10,
+            "m1_sw_hi3": 3759.00,
+            "m1_vwap45": 3764.80,
+            "m1_hi_45": 3771.50,
+            "m1_lo_45": 3755.10,
+            "m1_ou_z_low": -2.65,
+            "m1_ou_z_high": -1.10,
+            "m1_vr6": 0.84,
+            "m1_kalman_vel": -0.10,
+            "m1_kalman_accel": 0.14,
+            "range_pos_pct": 24.0,
+        })
+        tick_m1 = _gold_tick_usc(3758.20, spread=0.12, broker_time=1796825283)
+
+        plan_m1 = hft_arch.design_entry("XAUUSD.pc", tick_m1, flow, liq_m1, self.acct_real, risk_pct=1.85, strategy_version="v3")
+        self.assertTrue(plan_m1["success"], msg=plan_m1)
+        self.assertEqual(plan_m1["setup_name"], "HFT_M1_OU_KALMAN_SNAPBACK")
+        self.assertEqual(plan_m1["action"], "BUY")
+        self.assertLessEqual(plan_m1["effective_risk_pct"], 1.15)
+        self.assertEqual(plan_m1["m1_closed_ts"], 1796825280)
+
+        comm_m1 = hft_comm.evaluate("XAUUSD.pc", tick_m1, flow, liq_m1, plan_m1, self.acct_real, [], session_info={"session": "NY"})
+        self.assertTrue(comm_m1["approved"], msg=comm_m1)
+
+        # Deduplicación 1 tiro por vela M1
+        dup_m1 = hft_arch.design_entry(
+            "XAUUSD.pc", tick_m1, flow, liq_m1, self.acct_real, risk_pct=1.85, strategy_version="v3",
+            last_exit_context={"m1_closed_ts": 1796825280},
+        )
+        self.assertFalse(dup_m1["success"])
+        self.assertEqual(dup_m1["setup_name"], "M1_BAR_ALREADY_TRADED")
+
+        # Escudo Spread > $0.25 bloquea tiros M1
+        wide_tick = _gold_tick_usc(3758.20, spread=0.32, broker_time=1796825283)
+        wide_res = hft_arch.design_entry("XAUUSD.pc", wide_tick, flow, liq_m1, self.acct_real, risk_pct=1.85, strategy_version="v3")
+        self.assertFalse(wide_res["success"])
+        self.assertEqual(wide_res["setup_name"], "M1_SPREAD_SHIELD")
+
+        # Escudo VR(6) > 0.95 (proceso persistente, NO Ornstein-Uhlenbeck) bloquea reversión M1
+        trend_crash_liq = dict(liq_m1, m1_vr6=1.18)
+        vr_res = hft_arch.design_entry("XAUUSD.pc", tick_m1, flow, trend_crash_liq, self.acct_real, risk_pct=1.85, strategy_version="v3")
+        self.assertFalse(vr_res["success"])
+
+        # Escudo Anti-Cuchillo 12m post-SL en la misma dirección
+        knife_res = hft_arch.design_entry(
+            "XAUUSD.pc", tick_m1, flow, liq_m1, self.acct_real, risk_pct=1.85, strategy_version="v3",
+            last_exit_context={"action": "BUY", "outcome": "LOSS", "exit_price": 3759.00, "age_sec": 300.0},
+        )
+        self.assertFalse(knife_res["success"])
+        self.assertEqual(knife_res["setup_name"], "M1_POST_SL_COOLDOWN")
+
 
 if __name__ == "__main__":
     unittest.main()

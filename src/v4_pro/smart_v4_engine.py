@@ -553,7 +553,7 @@ class SmartV4Architect:
                 "math_telemetry": math_telemetry,
                 "plain_es": "Ventana asiática de rollover / baja liquidez; esperando apertura institucional.",
             }
-        if m5_age_sec > 95:
+        if m5_age_sec > 35:
             return {
                 "approved": False,
                 "verdict": "HOLD",

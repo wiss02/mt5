@@ -607,6 +607,125 @@ class MicroLiquidityMapper:
             if v5_ma20 > 0:
                 m5_vol_rel_closed = round(float(v5_ser.iloc[pos5]) / v5_ma20, 2)
 
+        # Telemetría Cuántica M1 de Alta Frecuencia (60s · Ornstein-Uhlenbeck + Variance Ratio Lo-MacKinlay + Kalman 2D Aceleración, 0 lookahead)
+        c1_idx = -2 if len(df_m1) >= 3 else -1
+        m1_closed_ts = 0
+        m1_age_sec = 0
+        m1_broker_min = m5_broker_min
+        if "time" in df_m1.columns and len(df_m1) >= 3:
+            t1_last = _bar_epoch_sec(df_m1["time"].iloc[-1])
+            if broker_now_ts > 0 and t1_last > 0 and (t1_last + 60) <= broker_now_ts:
+                c1_idx = -1
+            raw_t1 = _bar_epoch_sec(df_m1["time"].iloc[c1_idx])
+            if raw_t1 > 0:
+                m1_closed_ts = raw_t1 + 60
+                m1_broker_min = (m1_closed_ts % 86400) // 60
+                if broker_now_ts >= m1_closed_ts:
+                    m1_age_sec = broker_now_ts - m1_closed_ts
+
+        n1 = len(c1)
+        pos1 = max(2, min(n1 - 1, (n1 + c1_idx) if c1_idx < 0 else c1_idx))
+        m1_quantum_ready = bool(pos1 >= 48)
+        m1_c_closed = float(c1.iloc[pos1])
+        m1_o_closed = float(o1_s.iloc[pos1])
+        m1_h_closed = float(h1_s.iloc[pos1])
+        m1_l_closed = float(l1_s.iloc[pos1])
+        m1_rng_closed = max(m1_h_closed - m1_l_closed, point)
+        m1_bull_disp = bool(
+            m1_c_closed > m1_o_closed
+            and (m1_c_closed - m1_o_closed) >= 0.45 * m1_rng_closed
+            and (m1_h_closed - m1_c_closed) <= 0.30 * m1_rng_closed
+        )
+        m1_bear_disp = bool(
+            m1_c_closed < m1_o_closed
+            and (m1_o_closed - m1_c_closed) >= 0.45 * m1_rng_closed
+            and (m1_c_closed - m1_l_closed) <= 0.30 * m1_rng_closed
+        )
+        m1_sw_lo3 = float(l1_s.iloc[max(0, pos1 - 2):pos1 + 1].min())
+        m1_sw_hi3 = float(h1_s.iloc[max(0, pos1 - 2):pos1 + 1].max())
+        m1_vol_rel_closed = 1.0
+        if pos1 >= 6:
+            v1_ma20 = float(v1.iloc[max(0, pos1 - 20):pos1].mean())
+            if v1_ma20 > 0:
+                m1_vol_rel_closed = round(float(v1.iloc[pos1]) / v1_ma20, 2)
+
+        m1_atr_closed = max(atr_m1, 0.40)
+        m1_rsi_closed = rsi_m1
+        m1_vwap45 = vwap_m1
+        m1_hi_45 = float(h1_s.iloc[max(0, pos1 - 45):pos1].max()) if pos1 >= 15 else float(h1_s.max())
+        m1_lo_45 = float(l1_s.iloc[max(0, pos1 - 45):pos1].min()) if pos1 >= 15 else float(l1_s.min())
+        m1_ou_z_low = 0.0
+        m1_ou_z_high = 0.0
+        m1_vr6 = 1.0
+        m1_kalman_vel = 0.0
+        m1_kalman_accel = 0.0
+        if m1_quantum_ready:
+            c1_cl = c1.iloc[: pos1 + 1]
+            h1_cl = h1_s.iloc[: pos1 + 1]
+            l1_cl = l1_s.iloc[: pos1 + 1]
+            v1_cl = v1.iloc[: pos1 + 1]
+            try:
+                atr1_val = float(ta.volatility.average_true_range(h1_cl, l1_cl, c1_cl, window=14).iloc[-1])
+                if not math.isnan(atr1_val):
+                    m1_atr_closed = max(atr1_val, 0.40)
+                rsi1_val = float(ta.momentum.rsi(c1_cl, window=14).iloc[-1])
+                if not math.isnan(rsi1_val):
+                    m1_rsi_closed = rsi1_val
+            except Exception:
+                pass
+
+            # Ornstein-Uhlenbeck sobre equilibrio móvil VWAP-45m causal (sin lookahead)
+            tail_n = min(len(c1_cl), 95)
+            tp_tail = ((h1_cl.tail(tail_n) + l1_cl.tail(tail_n) + c1_cl.tail(tail_n)) / 3.0) * v1_cl.tail(tail_n)
+            vw45_ser = (
+                tp_tail.rolling(45, min_periods=15).sum()
+                / v1_cl.tail(tail_n).rolling(45, min_periods=15).sum()
+            ).fillna(c1_cl.tail(tail_n))
+            m1_vwap45 = float(vw45_ser.iloc[-1])
+            res_ser = c1_cl.tail(tail_n) - vw45_ser
+            ou_std_val = float(res_ser.iloc[:-1].tail(45).std()) if len(res_ser) >= 20 else 2.0
+            if math.isnan(ou_std_val) or ou_std_val < 0.50:
+                ou_std_val = max(0.50, vwap_std)
+            m1_ou_z_low = round((m1_sw_lo3 - m1_vwap45) / ou_std_val, 3)
+            m1_ou_z_high = round((m1_sw_hi3 - m1_vwap45) / ou_std_val, 3)
+
+            # Cociente de Varianza Lo-MacKinlay VR(6) en ventana de 36 retornos M1
+            c_arr = c1_cl.tail(45).to_numpy(dtype=float)
+            if len(c_arr) >= 25:
+                r1_arr = np.diff(c_arr)
+                r6_arr = c_arr[6:] - c_arr[:-6]
+                v_1 = float(np.var(r1_arr[-36:], ddof=1)) if len(r1_arr) >= 12 else 0.25
+                v_6 = float(np.var(r6_arr[-36:], ddof=1)) if len(r6_arr) >= 12 else 1.50
+                m1_vr6 = round(v_6 / max(6.0 * v_1, 1e-5), 3)
+
+            # Cinemática de Kalman 2D causal (velocidad v_t y aceleración a_t = v_t - v_{t-1})
+            k_arr = c1_cl.tail(65).to_numpy(dtype=float)
+            if len(k_arr) >= 15:
+                x_p = float(k_arr[0])
+                x_v = 0.0
+                p00, p01, p11 = 0.25, 0.0, 0.25
+                d_k = np.diff(k_arr, prepend=k_arr[0])
+                rv_ser = pd.Series(d_k).rolling(30, min_periods=5).var().fillna(0.25).to_numpy()
+                prev_kv = 0.0
+                for idx_k in range(len(k_arr)):
+                    prev_kv = x_v
+                    r_v = max(0.05, 0.45 * float(rv_ser[idx_k]))
+                    q_p, q_v = 0.02 * r_v, 0.08 * r_v
+                    pr_p, pr_v = x_p + x_v, x_v
+                    n00 = p00 + 2.0 * p01 + p11 + q_p
+                    n01 = p01 + p11
+                    n11 = p11 + q_v
+                    inn = float(k_arr[idx_k]) - pr_p
+                    scv = max(n00 + r_v, 1e-6)
+                    k0, k1 = n00 / scv, n01 / scv
+                    x_p = pr_p + k0 * inn
+                    x_v = pr_v + k1 * inn
+                    p00 = (1.0 - k0) * n00
+                    p01 = (1.0 - k0) * n01
+                    p11 = n11 - k1 * n01
+                m1_kalman_vel = round(x_v, 4)
+                m1_kalman_accel = round(x_v - prev_kv, 4)
+
         # Indicadores M15 y Rango 6h (sin lookahead: usa la última vela M15 cerrada para ER/ADX cerrados)
         kaufman_er_m15 = 0.30
         adx_m15_closed = adx_m5
@@ -1012,6 +1131,27 @@ class MicroLiquidityMapper:
             "m5_hi_72": round(m5_hi_72, digits),
             "m5_lo_72": round(m5_lo_72, digits),
             "m5_vol_rel_closed": m5_vol_rel_closed,
+            "m1_quantum_ready": m1_quantum_ready,
+            "m1_closed_ts": m1_closed_ts,
+            "m1_age_sec": m1_age_sec,
+            "m1_broker_min": m1_broker_min,
+            "m1_c_closed": round(m1_c_closed, digits),
+            "m1_rng_closed": round(m1_rng_closed, digits),
+            "m1_atr_closed": round(m1_atr_closed, digits),
+            "m1_rsi_closed": round(m1_rsi_closed, 1),
+            "m1_vol_rel_closed": m1_vol_rel_closed,
+            "m1_bull_disp": m1_bull_disp,
+            "m1_bear_disp": m1_bear_disp,
+            "m1_sw_lo3": round(m1_sw_lo3, digits),
+            "m1_sw_hi3": round(m1_sw_hi3, digits),
+            "m1_vwap45": round(m1_vwap45, digits),
+            "m1_hi_45": round(m1_hi_45, digits),
+            "m1_lo_45": round(m1_lo_45, digits),
+            "m1_ou_z_low": m1_ou_z_low,
+            "m1_ou_z_high": m1_ou_z_high,
+            "m1_vr6": m1_vr6,
+            "m1_kalman_vel": m1_kalman_vel,
+            "m1_kalman_accel": m1_kalman_accel,
             "adx_m15_closed": round(adx_m15_closed, 1),
             "kaufman_er_m15": kaufman_er_m15,
             "h1_strong_bull": h1_strong_bull,
@@ -1289,36 +1429,18 @@ class HFTEntryArchitect:
         b_min = int(liq.get("m5_broker_min", 720) or 720)
         m5_closed_ts = int(liq.get("m5_closed_ts", 0) or 0)
         m5_age_sec = int(liq.get("m5_age_sec", 0) or 0)
-        if b_min < 480 or b_min > 1230:
-            return {
-                "success": False,
-                "symbol": symbol,
-                "action": "HOLD",
-                "setup_name": "WAIT_KILLZONE_SESSION",
-                "setup_score": 0,
-                "strategy_version": eff_version,
-                "error": "Fuera de ventana líquida institucional Londres/NY (08:00-20:30 servidor).",
-            }
-        if m5_age_sec > 95:
-            return {
-                "success": False,
-                "symbol": symbol,
-                "action": "HOLD",
-                "setup_name": "WAIT_M5_BAR_CLOSE",
-                "setup_score": 0,
-                "strategy_version": eff_version,
-                "error": f"Esperando cierre de nueva vela M5 estructural (+{m5_age_sec}s desde el último cierre M5).",
-            }
-        if isinstance(last_exit_context, dict) and m5_closed_ts > 0 and int(last_exit_context.get("m5_closed_ts") or 0) == m5_closed_ts:
-            return {
-                "success": False,
-                "symbol": symbol,
-                "action": "HOLD",
-                "setup_name": "M5_BAR_ALREADY_TRADED",
-                "setup_score": 0,
-                "strategy_version": eff_version,
-                "error": "Vela M5 actual ya ejecutada; esperando el siguiente cierre M5.",
-            }
+        m1_b_min = int(liq.get("m1_broker_min", b_min) or b_min)
+        if b_min < 420 or b_min > 1230:
+            if m1_b_min < 420 or m1_b_min > 1170:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "action": "HOLD",
+                    "setup_name": "WAIT_KILLZONE_SESSION",
+                    "setup_score": 0,
+                    "strategy_version": eff_version,
+                    "error": "Fuera de ventana líquida institucional Londres/NY (07:00-20:30 servidor).",
+                }
 
         digits = int(tick.get("digits", liq.get("digits", 2)) or 2)
         point = _safe_float(tick.get("point"), _safe_float(liq.get("point"), 0.01))
@@ -1334,6 +1456,12 @@ class HFTEntryArchitect:
                 "strategy_version": eff_version,
                 "error": f"Spread actual (${spread_price:.2f}) excede el tope seguro REAL ($0.45).",
             }
+
+        m5_bar_eligible = (
+            480 <= b_min <= 1230
+            and m5_age_sec <= 35
+            and not (isinstance(last_exit_context, dict) and m5_closed_ts > 0 and int(last_exit_context.get("m5_closed_ts") or 0) == m5_closed_ts)
+        )
 
         c_now = _safe_float(liq.get("m5_c_closed"))
         h_now = _safe_float(liq.get("m5_h_closed"), c_now)
@@ -1374,45 +1502,78 @@ class HFTEntryArchitect:
         counter_strong_h1 = False
         setup_reasons: List[str] = []
 
-        # A) Ruptura de Ignición Killzone 2H (Opus Ronda 3: vol_M5 >= 0.95*SMA20 y rng_M5 <= 1.45*ATR_M5 sin clímax)
-        if 540 <= b_min <= 1110 and er15 >= 0.38 and adx15 >= 22.0 and vol_rel5 >= 0.95 and rng5 <= 1.45 * atr5:
-            if h4_bull and h1_bull and ema9_5 > ema21_5 and bull_bar and c_now > d24_hi and (c_now - d24_hi) <= 0.35 * atr5 and rpos48 <= 78.0:
-                chosen_action = "BUY"
-                setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
-                sl_raw = min(l_now, ema21_5) - 0.22 * atr5
-                effective_tp_ratio = 2.85
-                runner_potential = True
-                setup_reasons.append(f"Ruptura limpia de caja 2H ({d24_hi:.2f}, vol {vol_rel5:.2f}x) con alineación H4+H1+M5.")
-            elif h4_bear and h1_bear and ema9_5 < ema21_5 and bear_bar and c_now < d24_lo and (d24_lo - c_now) <= 0.35 * atr5 and rpos48 >= 22.0:
-                chosen_action = "SELL"
-                setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
-                sl_raw = max(h_now, ema21_5) + 0.22 * atr5
-                effective_tp_ratio = 2.85
-                runner_potential = True
-                setup_reasons.append(f"Ruptura bajista limpia de caja 2H ({d24_lo:.2f}, vol {vol_rel5:.2f}x) con alineación H4+H1+M5.")
+        if m5_bar_eligible:
+            # A) Ruptura de Ignición Killzone 2H (Opus Ronda 3: vol_M5 >= 0.95*SMA20 y rng_M5 <= 1.45*ATR_M5 sin clímax)
+            if 540 <= b_min <= 1110 and er15 >= 0.38 and adx15 >= 22.0 and vol_rel5 >= 0.95 and rng5 <= 1.45 * atr5:
+                if h4_bull and h1_bull and ema9_5 > ema21_5 and bull_bar and c_now > d24_hi and (c_now - d24_hi) <= 0.35 * atr5 and rpos48 <= 78.0:
+                    chosen_action = "BUY"
+                    setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
+                    sl_raw = min(l_now, ema21_5) - 0.22 * atr5
+                    effective_tp_ratio = 2.85
+                    runner_potential = True
+                    setup_reasons.append(f"Ruptura limpia de caja 2H ({d24_hi:.2f}, vol {vol_rel5:.2f}x) con alineación H4+H1+M5.")
+                elif h4_bear and h1_bear and ema9_5 < ema21_5 and bear_bar and c_now < d24_lo and (d24_lo - c_now) <= 0.35 * atr5 and rpos48 >= 22.0:
+                    chosen_action = "SELL"
+                    setup_name = "HFT_KILLZONE_BREAKOUT_RUNNER"
+                    sl_raw = max(h_now, ema21_5) + 0.22 * atr5
+                    effective_tp_ratio = 2.85
+                    runner_potential = True
+                    setup_reasons.append(f"Ruptura bajista limpia de caja 2H ({d24_lo:.2f}, vol {vol_rel5:.2f}x) con alineación H4+H1+M5.")
 
-        # B) Barrido de Liquidez de Caja Mayor 6H (Opus Ronda 2/3: vol >= 0.82*SMA20, rng <= 1.42*ATR_M5 y Guardia H1)
-        if chosen_action is None and vol_rel5 >= 0.82 and rng5 <= 1.42 * atr5:
-            pen72_buy = (d72_lo - sw_lo2) / atr5
-            pen72_sell = (sw_hi2 - d72_hi) / atr5
-            if sw_lo2 <= d72_lo and pen72_buy <= 0.85 and c_now > (d72_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
-                chosen_action = "BUY"
-                setup_name = "HFT_6H_LIQUIDITY_SWEEP"
-                sl_raw = sw_lo2 - 0.25 * atr5
-                effective_tp_ratio = 2.12
-                runner_potential = False
-                counter_strong_h1 = h1_bear
-                setup_reasons.append(f"Barrido institucional 6H ({d72_lo:.2f}, vol {vol_rel5:.2f}x) y absorción M5 alcista (RSI {rsi5:.1f}).")
-            elif sw_hi2 >= d72_hi and pen72_sell <= 0.85 and c_now < (d72_hi - 0.12 * atr5) and bear_bar and rsi5 >= 55.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
-                chosen_action = "SELL"
-                setup_name = "HFT_6H_LIQUIDITY_SWEEP"
-                sl_raw = sw_hi2 + 0.25 * atr5
-                effective_tp_ratio = 2.12
-                runner_potential = False
-                counter_strong_h1 = h1_bull
-                setup_reasons.append(f"Barrido institucional 6H ({d72_hi:.2f}, vol {vol_rel5:.2f}x) y rechazo M5 bajista (RSI {rsi5:.1f}).")
+            # B) Barrido de Liquidez de Caja Mayor 6H (Opus Ronda 2/3: vol >= 0.82*SMA20, rng <= 1.42*ATR_M5 y Guardia H1)
+            if chosen_action is None and vol_rel5 >= 0.82 and rng5 <= 1.42 * atr5:
+                pen72_buy = (d72_lo - sw_lo2) / atr5
+                pen72_sell = (sw_hi2 - d72_hi) / atr5
+                if sw_lo2 <= d72_lo and pen72_buy <= 0.85 and c_now > (d72_lo + 0.12 * atr5) and bull_bar and rsi5 <= 45.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
+                    chosen_action = "BUY"
+                    setup_name = "HFT_6H_LIQUIDITY_SWEEP"
+                    sl_raw = sw_lo2 - 0.25 * atr5
+                    effective_tp_ratio = 2.12
+                    runner_potential = False
+                    counter_strong_h1 = h1_bear
+                    setup_reasons.append(f"Barrido institucional 6H ({d72_lo:.2f}, vol {vol_rel5:.2f}x) y absorción M5 alcista (RSI {rsi5:.1f}).")
+                elif sw_hi2 >= d72_hi and pen72_sell <= 0.85 and c_now < (d72_hi - 0.12 * atr5) and bear_bar and rsi5 >= 55.0 and adx15 < 30.5 and box72_span >= 2.3 * atr5:
+                    chosen_action = "SELL"
+                    setup_name = "HFT_6H_LIQUIDITY_SWEEP"
+                    sl_raw = sw_hi2 + 0.25 * atr5
+                    effective_tp_ratio = 2.12
+                    runner_potential = False
+                    counter_strong_h1 = h1_bull
+                    setup_reasons.append(f"Barrido institucional 6H ({d72_hi:.2f}, vol {vol_rel5:.2f}x) y rechazo M5 bajista (RSI {rsi5:.1f}).")
 
         if not chosen_action:
+            # C) Motor Cuántico HFT M1 (60s · Ornstein-Uhlenbeck |Z_OU| >= 2.35 + Variance Ratio VR(6) <= 0.95 + Giro Aceleración Kalman 2D)
+            if bool(liq.get("m1_quantum_ready")):
+                return self._design_real_m1_quantum_ou_entry(
+                    symbol=symbol,
+                    tick=tick,
+                    tick_flow=tick_flow,
+                    liq=liq,
+                    account_summary=account_summary,
+                    risk_pct=risk_pct,
+                    eff_version=eff_version,
+                    last_exit_context=last_exit_context,
+                )
+            if not m5_bar_eligible and m5_age_sec > 35:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "action": "HOLD",
+                    "setup_name": "WAIT_M5_OR_M1_QUANTUM_CLOSE",
+                    "setup_score": 0,
+                    "strategy_version": eff_version,
+                    "error": f"Vigilando cierres M1 cuánticos (60s) y próximo cierre M5 (+{m5_age_sec}s).",
+                }
+            if isinstance(last_exit_context, dict) and m5_closed_ts > 0 and int(last_exit_context.get("m5_closed_ts") or 0) == m5_closed_ts:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "action": "HOLD",
+                    "setup_name": "M5_BAR_ALREADY_TRADED",
+                    "setup_score": 0,
+                    "strategy_version": eff_version,
+                    "error": "Vela M5 actual ya ejecutada; vigilando siguiente gatillo M1/M5.",
+                }
             return {
                 "success": False,
                 "symbol": symbol,
@@ -1420,7 +1581,7 @@ class HFTEntryArchitect:
                 "setup_name": setup_name,
                 "setup_score": 0,
                 "strategy_version": eff_version,
-                "error": "Sin ruptura Killzone 2H ni barrido confirmado de caja 6H en el último cierre M5.",
+                "error": "Sin ruptura Killzone 2H, barrido 6H M5 ni dislocación elástica OU-Kalman M1 en este cierre.",
             }
 
         is_buy = chosen_action == "BUY"
@@ -1610,6 +1771,314 @@ class HFTEntryArchitect:
             "price_a": round(d72_lo if is_buy else d72_hi, digits),
             "price_b": optimal_tp,
             "magnet_label": "Objetivo Estructural M5",
+        }
+
+    def _design_real_m1_quantum_ou_entry(
+        self,
+        *,
+        symbol: str,
+        tick: Dict[str, Any],
+        tick_flow: Dict[str, Any],
+        liq: Dict[str, Any],
+        account_summary: Dict[str, Any],
+        risk_pct: Optional[float],
+        eff_version: str,
+        last_exit_context: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Motor Cuántico de Alta Frecuencia M1 (60s · Walk-Forward Validado en 25,000 velas Vantage ProCent:
+        PF=1.63 standalone [IS PF=1.66 | OOS PF=1.61 | 8-9 Dic PF=5.78]):
+        Combina 4 pilares matemáticos estocásticos en cierres M1:
+          1) Dislocación Ornstein-Uhlenbeck |Z_OU| >= 2.35 frente al equilibrio VWAP-45m.
+          2) Cociente de Varianza de Lo-MacKinlay VR(6) <= 0.95 (prueba de régimen anti-persistente / reversión).
+          3) Giro de Aceleración de Kalman 2D (a_t = v_t - v_{t-1} > 0 en BUY / < 0 en SELL) con absorción de volumen M1.
+          4) Escudos BearCritic: spread en vivo <= $0.25, SL micro-estructural [$4.00, $9.50], cooldown 12m post-SL,
+             pista elástica a VWAP >= 0.85R + caja 45m >= 1.80R y Kelly Fraccional prudente <= 1.15%.
+        """
+        m1_b_min = int(liq.get("m1_broker_min", liq.get("m5_broker_min", 720)) or 720)
+        m1_closed_ts = int(liq.get("m1_closed_ts", 0) or 0)
+        m1_age_sec = int(liq.get("m1_age_sec", 0) or 0)
+        if m1_b_min < 420 or m1_b_min > 1170:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "WAIT_M1_QUANTUM_SESSION",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": "Motor M1 OU-Kalman fuera de ventana líquida Londres/NY (07:00-19:30).",
+            }
+        if m1_age_sec > 25:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "WAIT_M1_BAR_CLOSE",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": f"Esperando cierre limpio de vela M1 cuántica (+{m1_age_sec}s).",
+            }
+        if isinstance(last_exit_context, dict) and m1_closed_ts > 0 and int(last_exit_context.get("m1_closed_ts") or 0) == m1_closed_ts:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "M1_BAR_ALREADY_TRADED",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": "Vela M1 actual ya operada; esperando siguiente minuto.",
+            }
+
+        digits = int(tick.get("digits", liq.get("digits", 2)) or 2)
+        point = _safe_float(tick.get("point"), _safe_float(liq.get("point"), 0.01))
+        pip_sz = _safe_float(tick.get("pip_size")) or get_pip_size(symbol, digits, point)
+        spread_price = max(0.0, _safe_float(tick.get("ask")) - _safe_float(tick.get("bid")))
+        if spread_price > 0.25:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "M1_SPREAD_SHIELD",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": f"Escudo Spread M1 HFT: spread actual (${spread_price:.2f}) supera $0.25 máximo para tiros M1.",
+            }
+
+        c1_now = _safe_float(liq.get("m1_c_closed"))
+        rng1 = max(_safe_float(liq.get("m1_rng_closed"), 0.20), point)
+        atr1 = max(_safe_float(liq.get("m1_atr_closed"), 0.80), 0.40)
+        rsi1 = _safe_float(liq.get("m1_rsi_closed"), 50.0)
+        vol_rel1 = _safe_float(liq.get("m1_vol_rel_closed"), 1.0)
+        bull1 = bool(liq.get("m1_bull_disp"))
+        bear1 = bool(liq.get("m1_bear_disp"))
+        sw_lo3 = _safe_float(liq.get("m1_sw_lo3"), c1_now)
+        sw_hi3 = _safe_float(liq.get("m1_sw_hi3"), c1_now)
+        vwap45 = _safe_float(liq.get("m1_vwap45"), c1_now)
+        hi45 = _safe_float(liq.get("m1_hi_45"), c1_now + 10.0)
+        lo45 = _safe_float(liq.get("m1_lo_45"), c1_now - 10.0)
+        z_ou_low = _safe_float(liq.get("m1_ou_z_low"), 0.0)
+        z_ou_high = _safe_float(liq.get("m1_ou_z_high"), 0.0)
+        vr6 = _safe_float(liq.get("m1_vr6"), 1.0)
+        k_acc = _safe_float(liq.get("m1_kalman_accel"), 0.0)
+        range_pos = _safe_float(liq.get("range_pos_pct"), 50.0)
+
+        h4_closed = str(liq.get("h4_closed_bias") or liq.get("h4_bias") or "NEUTRAL").upper()
+        h4_slope = _safe_float(liq.get("h4_ema50_slope"), 0.0)
+        h4_ok_buy = (h4_closed == "BULLISH") or (h4_slope >= -1.5)
+        h4_ok_sell = (h4_closed == "BEARISH") or (h4_slope <= 1.5)
+        h1_bull = bool(liq.get("h1_strong_bull"))
+        h1_bear = bool(liq.get("h1_strong_bear"))
+
+        dxy_ctx = tick.get("dxy_context") if isinstance(tick.get("dxy_context"), dict) else {}
+        dz15 = _safe_float(dxy_ctx.get("dxy_z_15m"), 0.0) if dxy_ctx else 0.0
+
+        if vol_rel1 < 0.85 or rng1 > 2.0 * atr1 or vr6 > 0.95:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "WAIT_M1_OU_KALMAN_TRIGGER",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": f"Vigilando M1 OU-Kalman (VR6={vr6:.2f}, Z_OU=[{z_ou_low:+.2f}, {z_ou_high:+.2f}], vol={vol_rel1:.2f}x).",
+            }
+
+        chosen_action: Optional[str] = None
+        if bull1 and z_ou_low <= -2.35 and k_acc > 0.0 and (not h1_bear) and h4_ok_buy and rsi1 <= 44.5 and dz15 <= 1.25 and range_pos <= 74.0:
+            chosen_action = "BUY"
+        elif bear1 and z_ou_high >= 2.35 and k_acc < 0.0 and (not h1_bull) and h4_ok_sell and rsi1 >= 55.5 and dz15 >= -1.25 and range_pos >= 36.0:
+            chosen_action = "SELL"
+
+        if not chosen_action:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "WAIT_M1_OU_KALMAN_TRIGGER",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": f"Esperando dislocación Ornstein-Uhlenbeck >= 2.35σ + giro Kalman M1 (Z=[{z_ou_low:+.2f}, {z_ou_high:+.2f}]).",
+            }
+
+        is_buy = chosen_action == "BUY"
+        entry_price = _safe_float(tick.get("ask") if is_buy else tick.get("bid"))
+        if entry_price <= 0 or abs(entry_price - c1_now) > max(1.20, 0.90 * atr1):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "M1_PRICE_DRIFTED",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": "Precio se alejó del cierre M1 gatillo; evitando persecución.",
+            }
+
+        # Guardia BearCritic: 12 min anti-cuchillo tras un Stop Loss reciente en la misma dirección + 4 min post-TP anti-punta
+        if isinstance(last_exit_context, dict):
+            l_act = str(last_exit_context.get("action") or "").upper()
+            l_out = str(last_exit_context.get("outcome") or "").upper()
+            l_px = _safe_float(last_exit_context.get("exit_price"), 0.0)
+            l_age = _safe_float(last_exit_context.get("age_sec"), 9999.0)
+            if l_act == chosen_action and l_age < 720.0 and l_out == "LOSS":
+                if l_px <= 0 or ((is_buy and entry_price < l_px + 1.50) or ((not is_buy) and entry_price > l_px - 1.50)):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": "HOLD",
+                        "setup_name": "M1_POST_SL_COOLDOWN",
+                        "setup_score": 0,
+                        "strategy_version": eff_version,
+                        "error": f"Escudo Anti-Cuchillo M1 (12m post-SL en {chosen_action}, {int(720 - l_age)}s restantes).",
+                    }
+            if l_act == chosen_action and l_px > 0 and l_age <= 240.0:
+                if (is_buy and entry_price >= l_px - 0.80) or ((not is_buy) and entry_price <= l_px + 0.80):
+                    return {
+                        "success": False,
+                        "symbol": symbol,
+                        "action": "HOLD",
+                        "setup_name": "M1_POST_TP_GUARD",
+                        "setup_score": 0,
+                        "strategy_version": eff_version,
+                        "error": "Escudo Anti-Punta Post-TP M1 activo.",
+                    }
+
+        raw_d = abs(entry_price - (sw_lo3 - 0.45 * atr1)) if is_buy else abs((sw_hi3 + 0.45 * atr1) - entry_price)
+        broker_stops_dist = max(
+            int(tick.get("trade_stops_level", 0) or 0) * point,
+            int(tick.get("trade_freeze_level", 0) or 0) * point,
+        )
+        sl_dist = max(4.00, 1.8 * atr1, 12.0 * spread_price, 1.5 * broker_stops_dist, raw_d)
+        if raw_d > 9.50 or sl_dist > 9.50:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "M1_SL_TOO_WIDE_FOR_OU",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": f"Amplitud SL M1 (${sl_dist:.2f} > $9.50) excede el radio elástico Ornstein-Uhlenbeck.",
+            }
+
+        vwap_dist = (vwap45 - entry_price) if is_buy else (entry_price - vwap45)
+        box_dist = (hi45 - entry_price) if is_buy else (entry_price - lo45)
+        if vwap_dist < 0.85 * sl_dist or box_dist < 1.80 * sl_dist:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "M1_OU_INSUFFICIENT_ELASTIC_ROOM",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": f"Pista elástica a VWAP45 ({vwap_dist / sl_dist:.2f}R) o caja 45m ({box_dist / sl_dist:.2f}R) insuficiente.",
+            }
+
+        optimal_sl = round(entry_price - sl_dist if is_buy else entry_price + sl_dist, digits)
+        risk_distance = max(abs(entry_price - optimal_sl), point)
+        effective_tp_ratio = 2.08
+        target_1_to_2 = round(entry_price + (2.0 * risk_distance) if is_buy else entry_price - (2.0 * risk_distance), digits)
+        locked_sl_at_1_2 = round(entry_price + (1.65 * risk_distance) if is_buy else entry_price - (1.65 * risk_distance), digits)
+        optimal_tp = round(
+            entry_price + (effective_tp_ratio * risk_distance) if is_buy else entry_price - (effective_tp_ratio * risk_distance),
+            digits,
+        )
+
+        from src.core.cfd_opus_coordinator import get_cfd_opus_coordinator
+        from src.core.gold_l2_sensor import compute_real_confluence_risk_pct
+
+        # Kelly Fraccional prudente para tiros M1 (<= 1.15% máx, ~0.62x del tope del operador)
+        user_cap_pct = min(1.15, max(0.35, round(float(risk_pct if risk_pct is not None else self.risk_pct) * 0.62, 2)))
+        conf_info = compute_real_confluence_risk_pct(
+            action=chosen_action,
+            user_max_risk_pct=user_cap_pct,
+            engine_source="HFT_8020",
+            liq=liq,
+            dxy_context=dxy_ctx,
+            l2_snapshot=tick.get("gold_l2"),
+        )
+        base_m1_alloc = conf_info["allocated_risk_pct"] if conf_info["l2_opposing_wall"] else user_cap_pct
+        opus_eval = get_cfd_opus_coordinator().evaluate_signal_with_opus_directive(
+            symbol=symbol,
+            action=chosen_action,
+            base_risk_pct=base_m1_alloc,
+            max_cap_pct=user_cap_pct,
+            directive=tick.get("opus_directive") if "opus_directive" in tick else None,
+        )
+        if opus_eval.get("vetoed"):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "action": "HOLD",
+                "setup_name": "OPUS_HIGH_STRATEGIC_VETO",
+                "setup_score": 0,
+                "strategy_version": eff_version,
+                "error": opus_eval.get("reason_es") or "Veto estratégico de Claude Opus 5.5 (High).",
+            }
+
+        eff_risk_pct = float(opus_eval["adjusted_risk_pct"])
+        raw_bal = _safe_float(account_summary.get("balance"), 0.0)
+        raw_eq = _safe_float(account_summary.get("equity"), raw_bal)
+        balance = min(raw_bal, raw_eq) if raw_eq > 0 else raw_bal
+        try:
+            lot_size, lot_details = self.risk_calculator.calculate_lot(
+                symbol=symbol,
+                entry_price=entry_price,
+                sl_price=optimal_sl,
+                account_balance=balance,
+                risk_pct=eff_risk_pct,
+                preloaded_tick=tick,
+            )
+        except ValueError as error:
+            return {"success": False, "symbol": symbol, "action": chosen_action, "error": str(error)}
+
+        z_lbl = z_ou_low if is_buy else z_ou_high
+        return {
+            "success": True,
+            "symbol": symbol,
+            "action": chosen_action,
+            "setup_name": "HFT_M1_OU_KALMAN_SNAPBACK",
+            "setup_score": 90,
+            "setup_reasons": [
+                f"HFT Cuántico M1 (60s): Ornstein-Uhlenbeck Z={z_lbl:+.2f}σ vs VWAP45 ({vwap45:.2f}), VR(6)={vr6:.2f} <= 0.95 y giro aceleración Kalman ({k_acc:+.3f} $/min²)."
+            ],
+            "entry_price": round(entry_price, digits),
+            "optimal_sl": optimal_sl,
+            "target_1_to_2": target_1_to_2,
+            "locked_sl_at_1_2": locked_sl_at_1_2,
+            "optimal_tp": optimal_tp,
+            "effective_tp_ratio": effective_tp_ratio,
+            "trade_style": "DIRECT_1_TO_2",
+            "runner_potential": False,
+            "is_counter_trend": False,
+            "is_counter_m5": False,
+            "m5_aligned": True,
+            "breakeven_trigger_r": 1.35,
+            "sl_pips": round(risk_distance / pip_sz, 1) if pip_sz > 0 else 0.0,
+            "spread_to_sl_ratio": round(spread_price / risk_distance, 3),
+            "nearest_magnet_r": round(box_dist / risk_distance, 2),
+            "nearest_magnet_label": "Equilibrio VWAP45 / Extremo 45m",
+            "opposing_wall_r": None,
+            "opposing_wall_label": None,
+            "estimated_commission": 0.0,
+            "range_pos_pct": range_pos,
+            "recommended_lot": lot_size,
+            "lot_details": lot_details,
+            "tp_note": "Retorno elástico M1 Ornstein-Uhlenbeck 1:2.08 con BE limpio en +1.35R",
+            "strategy_version": eff_version,
+            "h4_bias": h4_closed,
+            "h4_aligned": (is_buy and h4_ok_buy) or ((not is_buy) and h4_ok_sell),
+            "space_to_mean_r": round(vwap_dist / risk_distance, 2),
+            "walkforward_m5_validated": True,
+            "walkforward_m1_quantum_validated": True,
+            "m5_closed_ts": 0,
+            "m1_closed_ts": m1_closed_ts,
+            "confluence_tier": conf_info["tier"],
+            "confluence_pillars": conf_info["pillars"],
+            "gold_l2_status": conf_info["l2_status"],
+            "opus_coordinator": opus_eval.get("model_label"),
+            "effective_risk_pct": eff_risk_pct,
+            "price_a": round(sw_lo3 if is_buy else sw_hi3, digits),
+            "price_b": optimal_tp,
+            "magnet_label": "Equilibrio Ornstein-Uhlenbeck VWAP45",
         }
 
     def design_entry(

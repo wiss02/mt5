@@ -585,7 +585,7 @@ class MacroSniperArchitect:
                 "profile": eff_profile,
                 "error": "Ventana asiática de rollover; Francotirador Macro esperando liquidez institucional.",
             }
-        if m5_age_sec > 95:
+        if m5_age_sec > 35:
             return {
                 "success": False,
                 "symbol": symbol,

@@ -154,6 +154,7 @@ class NexusHFTEngine:
         self._entry_cooldowns: Dict[Tuple[int, str, str], float] = {}
         self._last_exit_by_login: Dict[int, Dict[str, Any]] = {}
         self._last_exec_m5_ts_by_login: Dict[int, int] = {}
+        self._last_exec_m1_ts_by_login: Dict[int, int] = {}
         self._prev_open_tickets_by_login: Dict[int, set[int]] = {}
 
         self.fast_cycles: int = 0
@@ -534,6 +535,7 @@ class NexusHFTEngine:
 
             raw_exit_ctx = self._last_exit_by_login.get(login)
             exec_m5_ts = int(self._last_exec_m5_ts_by_login.get(login, 0) or 0)
+            exec_m1_ts = int(self._last_exec_m1_ts_by_login.get(login, 0) or 0)
             last_exit_ctx = None
             if isinstance(raw_exit_ctx, dict) and raw_exit_ctx.get("mono"):
                 last_exit_ctx = {
@@ -542,9 +544,10 @@ class NexusHFTEngine:
                     "age_sec": round(max(0.0, time.monotonic() - float(raw_exit_ctx["mono"])), 1),
                     "outcome": raw_exit_ctx.get("outcome"),
                     "m5_closed_ts": exec_m5_ts,
+                    "m1_closed_ts": exec_m1_ts,
                 }
-            elif exec_m5_ts > 0:
-                last_exit_ctx = {"m5_closed_ts": exec_m5_ts}
+            elif exec_m5_ts > 0 or exec_m1_ts > 0:
+                last_exit_ctx = {"m5_closed_ts": exec_m5_ts, "m1_closed_ts": exec_m1_ts}
 
             entry_plan = self.entry_architect.design_entry(
                 symbol=broker_sym,
@@ -744,7 +747,7 @@ class NexusHFTEngine:
         sl = float(entry_plan["optimal_sl"])
         tp = float(entry_plan["optimal_tp"])
         login_hft = int(account.get("login") or 0)
-        m5_ts = int(entry_plan.get("m5_closed_ts") or 0)
+        m5_ts = int(entry_plan.get("m5_closed_ts") or entry_plan.get("m1_closed_ts") or 0)
 
         cb = evaluate_opus_circuit_breaker(
             account=account,
@@ -809,6 +812,8 @@ class NexusHFTEngine:
         login = int(account.get("login") or 0)
         if int(entry_plan.get("m5_closed_ts") or 0) > 0:
             self._last_exec_m5_ts_by_login[login] = int(entry_plan["m5_closed_ts"])
+        if int(entry_plan.get("m1_closed_ts") or 0) > 0:
+            self._last_exec_m1_ts_by_login[login] = int(entry_plan["m1_closed_ts"])
         acct_mode = str(account.get("mode", self.connector.active_mode))
         acct_ccy = str(account.get("currency", "USD"))
 
